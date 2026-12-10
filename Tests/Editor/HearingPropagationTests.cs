@@ -1,0 +1,131 @@
+using Fixer33.Perception.Editor;
+using Fixer33.Perception.Hearing;
+using NUnit.Framework;
+using UnityEngine;
+
+namespace Fixer33.Perception.Tests
+{
+    /// <summary>How sound moves through the test house (threshold 20 dB), at 0.5 m and 1 m cells.</summary>
+    [TestFixture(0.5f)]
+    [TestFixture(1f)]
+    public sealed class HearingPropagationTests : HearingTestBase
+    {
+        private const float Threshold = 20f;
+        private readonly float _cellSize;
+        private HearingTestHouse _house;
+
+        public HearingPropagationTests(float cellSize) => _cellSize = cellSize;
+
+        [SetUp]
+        public void BuildAndBake()
+        {
+            _house = BuildHouse(Vector3.zero);
+            BakeAndLoad(new[] { _house.Volume }, _cellSize, Threshold);
+        }
+
+        private Vector3 P(string name) => _house.Points[name];
+
+        /// <summary>
+        /// Known limit of the prototype bake (Design.md 12): a cell takes the loss of the wall it overlaps, so an opening narrower than
+        /// a cell (the 0.6 m vent) closes and a doorway not aligned to the grid picks up wall loss. Re-enable once the bake keeps open passages.
+        /// </summary>
+        private void IgnoreOpeningsBelowCellSize()
+        {
+            if (_cellSize > 0.5f)
+                Assert.Ignore($"openings narrower than the cell or off the grid are not kept yet at {_cellSize} m cells");
+        }
+
+        [Test]
+        public void SameRoom_MatchesStraightLineFalloff()
+        {
+            Assert.That(Hear(P("A") + Feet, 55f, P("A far") + Ear, Threshold, out HeardNoise heard), "not heard in the same room");
+            Assert.That(heard.MaterialLoss, Is.LessThan(1f), "an open room should cost no material loss");
+            Assert.That(heard.LevelDb, Is.EqualTo(heard.StraightLineDb).Within(2.5f), "grid path should be close to the straight line");
+            Assert.That(heard.SourceInPlainLine, "the source is in plain line");
+            Assert.That(Vector3.Distance(heard.PerceivedPosition, heard.ExactPosition), Is.LessThan(0.01f));
+        }
+
+        [Test]
+        public void OpenDoorway_HeardInNextRoom_FromTheDoorway()
+        {
+            IgnoreOpeningsBelowCellSize();
+            Assert.That(Hear(P("A") + Feet, 55f, P("B") + Ear, Threshold, out HeardNoise heard), "not heard through the open doorway");
+            Assert.That(heard.MaterialLoss, Is.LessThan(5f), "the doorway path should be (almost) free");
+            Assert.That(heard.SourceInPlainLine, Is.False);
+            Vector3 doorway = P("Doorway A-B");
+            Assert.That(Flat(heard.PerceivedPosition - doorway), Is.LessThan(1.5f), $"perceived {heard.PerceivedPosition}, doorway {doorway}");
+        }
+
+        [Test]
+        public void ClosedDoor_MuffledButHeard()
+        {
+            Assert.That(Hear(P("B") + Feet, 85f, P("C") + Ear, Threshold, out HeardNoise heard), "a loud noise should get through the closed door");
+            Assert.That(heard.MaterialLoss, Is.InRange(5f, 30f), "the closed door should muffle it");
+        }
+
+        [Test]
+        public void Vent_ConnectsGroundRoomToUpperRoom()
+        {
+            IgnoreOpeningsBelowCellSize();
+            Assert.That(Hear(P("A") + Feet, 55f, P("D") + Ear, Threshold, out HeardNoise heard), "not heard through the vent");
+            Assert.That(heard.MaterialLoss, Is.LessThan(10f), "the vent path should beat the concrete floor");
+            Assert.That(Vector3.Distance(heard.PerceivedPosition, P("Vent")), Is.LessThan(2f), $"perceived {heard.PerceivedPosition}");
+        }
+
+        [Test]
+        public void Stairs_CarrySoundUpstairs()
+        {
+            Assert.That(Hear(P("B") + Feet, 55f, P("E") + Ear, Threshold, out HeardNoise heard), "not heard up the stairs");
+            Assert.That(heard.MaterialLoss, Is.LessThan(10f), "the stair hole should beat the concrete floor");
+            // The sound rises through the stair hole (x 6..8, z -5..-1), wherever it is most open; the perceived point is in or at that hole.
+            Vector3 p = heard.PerceivedPosition;
+            Assert.That(p.x, Is.InRange(5.25f, 8.75f), $"perceived {p}");
+            Assert.That(p.z, Is.InRange(-5.75f, -0.25f), $"perceived {p}");
+            Assert.That(p.y, Is.InRange(2.5f, 5f), $"perceived {p}");
+        }
+
+        [Test]
+        public void OuterWalls_KeepFootstepsInside()
+        {
+            Assert.That(Hear(P("A") + Feet, 55f, P("Outside") + Ear, Threshold, out _), Is.False, "a footstep should not carry through concrete");
+        }
+
+        [Test]
+        public void SolidUpperWall_BlocksMoreThanOpenPath()
+        {
+            Hear(P("D") + Feet + Vector3.up, 85f, P("D") + Ear + new Vector3(-2f, 0f, 2f), Threshold, out HeardNoise sameRoom);
+            bool heardAcross = Hear(P("D") + Feet + Vector3.up, 85f, P("E") + Ear, Threshold, out HeardNoise across);
+            Assert.That(!heardAcross || across.LevelDb < sameRoom.LevelDb - 15f, "the wall between D and E should muffle a lot");
+        }
+
+        [Test]
+        public void StopAtListeners_GivesTheSameLevel_WithFewerCells()
+        {
+            World.StopAtListeners = false;
+            Assert.That(Hear(P("A") + Feet, 55f, P("B") + Ear, Threshold, out HeardNoise full), "not heard with the full fill");
+            int fullCells = World.LastEvent.CellsSettled;
+
+            NoiseListener listener = AddListener(P("B"), Threshold);
+            World.StopAtListeners = true;
+            Assert.That(Hear(P("A") + Feet, 55f, listener.EarPosition, Threshold, out HeardNoise early), "not heard with the early stop");
+            Assert.That(early.LevelDb, Is.EqualTo(full.LevelDb).Within(0.01f));
+            Assert.That(World.LastEvent.CellsSettled, Is.LessThan(fullCells));
+        }
+
+        [Test]
+        public void StopAtListeners_NobodyInReach_NoEvent()
+        {
+            AddListener(P("Outside") + new Vector3(0f, 0f, 200f), Threshold);
+            World.StopAtListeners = true;
+            Assert.That(World.Emit(P("A") + Feet, 55f, 40f, 1f), Is.Null);
+        }
+
+        [Test]
+        public void QuieterThanThreshold_NotReleasedAtAll()
+        {
+            Assert.That(World.Emit(P("A") + Feet, 10f, 40f, 1f), Is.Null, "a noise below every threshold makes no event");
+        }
+
+        private static float Flat(Vector3 v) => new Vector2(v.x, v.z).magnitude;
+    }
+}

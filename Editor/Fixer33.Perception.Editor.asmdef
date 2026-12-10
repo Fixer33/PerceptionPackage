@@ -1,0 +1,14 @@
+{
+    "name": "Fixer33.Perception.Editor",
+    "rootNamespace": "Fixer33.Perception.Editor",
+    "references": ["Fixer33.Perception", "Unity.Collections", "Unity.Mathematics"],
+    "includePlatforms": ["Editor"],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

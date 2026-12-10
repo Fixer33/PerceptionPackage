@@ -1,0 +1,17 @@
+{
+  "name": "com.fixer33.perception",
+  "version": "0.1.0",
+  "displayName": "Perception",
+  "description": "AI perception: volumetric 3D hearing through a baked sound grid (Burst flood fill through doors, stairs and vents, muffled by materials), with vision, light and optional awareness to follow. Netcode-agnostic.",
+  "unity": "6000.3",
+  "dependencies": {
+    "com.unity.burst": "1.8.27",
+    "com.unity.collections": "2.6.2",
+    "com.unity.mathematics": "1.3.3",
+    "com.unity.modules.physics": "1.0.0"
+  },
+  "author": {
+    "name": "Fixer33",
+    "url": "https://github.com/Fixer33"
+  }
+}
