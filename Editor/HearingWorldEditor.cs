@@ -34,15 +34,27 @@ namespace Fixer33.Perception.Editor
                 return;
             }
 
+            EditorGUILayout.BeginHorizontal();
             if (GUILayout.Button("Bake"))
                 Bake(world, grid);
+            bool shown = PerceptionGridView.IsShown(SceneView.lastActiveSceneView);
+            if (GUILayout.Button(shown ? "Hide grid view" : "Show grid view"))
+            {
+                PerceptionGridView.Grid = null;
+                PerceptionGridView.SetShown(!shown);
+            }
+
+            EditorGUILayout.EndHorizontal();
 
             if (grid.IsBaked)
             {
                 Vector3Int dims = grid.CellDims;
                 EditorGUILayout.HelpBox(
-                    $"Cells {dims.x} x {dims.y} x {dims.z} at {grid.CellSize} m, stored bricks {grid.StoredBricks}, solid cells {grid.SolidCells}\n" +
-                    $"Memory {grid.MemoryBytes / 1024f:F0} KB, bake {grid.BakeSeconds:F2} s", MessageType.Info);
+                    $"Sound cells {dims.x} x {dims.y} x {dims.z} at {grid.BakedCellSize} m, geometry voxels {grid.BakedGeometryCellSize:0.###} m\n" +
+                    $"Stored bricks {grid.StoredBricks}, faces with loss {grid.ClosedFaces}, memory {grid.MemoryBytes / 1024f:F0} KB, bake {grid.BakeSeconds:F2} s",
+                    MessageType.Info);
+                if (!Mathf.Approximately(grid.BakedCellSize, grid.CellSize) || grid.BakedSubdivisions != grid.GeometrySubdivisions)
+                    EditorGUILayout.HelpBox("Bake settings changed since the last bake.", MessageType.Warning);
             }
 
             if (Application.isPlaying && world.LastEvent != null)
@@ -62,8 +74,8 @@ namespace Fixer33.Perception.Editor
             AssetDatabase.SaveAssetIfDirty(grid);
             if (Application.isPlaying)
                 world.LoadGrid(grid);
-            SceneView.RepaintAll();
-            Debug.Log($"[Perception] Baked {grid.name}: {grid.StoredBricks} bricks, {grid.SolidCells} solid cells, {grid.MemoryBytes / 1024f:F0} KB, {grid.BakeSeconds:F2} s");
+            PerceptionGridView.MarkDirty();
+            Debug.Log($"[Perception] Baked {grid.name}: {grid.StoredBricks} bricks, {grid.ClosedFaces} faces with loss, {grid.MemoryBytes / 1024f:F0} KB, {grid.BakeSeconds:F2} s");
         }
 
         private const string SceneFolder = "Assets/Scenes/Perception";

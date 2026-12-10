@@ -3,23 +3,40 @@ using UnityEngine;
 namespace Fixer33.Perception.Hearing
 {
     /// <summary>
-    /// The baked sound grid of a location, plus its bake settings. Cells are grouped in bricks of 8x8x8; only bricks inside a
-    /// <see cref="PlayableVolume"/> exist, and bricks of pure air store nothing. Each cell holds the loss (dB) sound takes when it
-    /// enters the cell, quantised to <see cref="DbPerUnit"/>; 255 blocks sound completely.
+    /// The baked sound grid of a location, plus its bake settings. Two resolutions:
+    /// <list type="bullet">
+    /// <item>Geometry voxels (<see cref="GeometryCellSize"/>, e.g. 0.1-0.2 m) describe what is solid and of which material. They exist only
+    /// during the bake (and in the editor view); nothing of them is stored.</item>
+    /// <item>Sound cells (<see cref="CellSize"/>, e.g. 0.5-1 m) are what noise spreads through at runtime. Each cell stores the loss of
+    /// its three positive faces (+X, +Y, +Z: how much sound gets from this cell into the next one, measured on the geometry voxels between
+    /// the two cell centres) and how full the cell is.</item>
+    /// </list>
+    /// Cells are grouped in bricks of 8x8x8; only bricks inside a <see cref="PlayableVolume"/> exist, and bricks whose faces are all open
+    /// store nothing. Losses are quantised to <see cref="DbPerUnit"/>; 255 blocks sound completely.
     /// </summary>
     [CreateAssetMenu(fileName = "Hearing Grid", menuName = "Fixer33/Perception/Hearing Grid")]
     public sealed class HearingGridData : ScriptableObject
     {
         public const int BrickSize = 8;
         public const int BrickCells = BrickSize * BrickSize * BrickSize;
+
+        /// <summary>Bytes per stored cell: face +X, face +Y, face +Z, fill.</summary>
+        public const int CellStride = 4;
+
+        public const int FillByte = 3;
         public const int BrickOutside = -1;
         public const int BrickAir = -2;
         public const byte Blocking = 255;
         public const byte MaxLoss = 254;
 
         [Header("Bake settings")]
-        [Tooltip("Cell edge in metres. Smaller = more detail, more memory and slower fills.")]
-        [SerializeField, Min(0.1f)] private float _cellSize = 0.5f;
+        [Tooltip("Sound cell edge in metres: what noise spreads through at runtime. Bigger = faster fills. Openings smaller than a cell are " +
+                 "kept (as partly open faces), so 0.5-1 m is usually enough.")]
+        [SerializeField, Min(0.1f)] private float _cellSize = 1f;
+
+        [Tooltip("Geometry voxels per sound cell edge. Geometry voxel = cell size / this. Pick it so the thinnest wall, door or vent " +
+                 "you care about is at least about one voxel: 5 at 1 m cells = 0.2 m voxels, 10 = 0.1 m.")]
+        [SerializeField, Range(1, 16)] private int _geometrySubdivisions = 5;
 
         [Tooltip("Colliders on these layers are baked. Colliders without a PerceptionMaterial use the default suppression.")]
         [SerializeField] private LayerMask _bakeLayers = ~0;
@@ -29,37 +46,52 @@ namespace Fixer33.Perception.Hearing
         [Tooltip("Loss per metre of material at suppression 0.5. Suppression s gives Reference * s / (1 - s): 0.9 = 9x, 0.97 = 32x.")]
         [SerializeField, Min(0.1f)] private float _referenceDbPerMetre = 25f;
 
-        [Tooltip("Resolution of one stored loss step in dB.")]
+        [Tooltip("Resolution of one stored loss step in dB. 254 steps are the most a face can hold (0.5 dB = up to 127 dB).")]
         [SerializeField, Range(0.1f, 2f)] private float _dbPerUnit = 0.5f;
 
-        [Tooltip("Sub-boxes per cell edge when measuring how much of a cell a non-box collider fills.")]
-        [SerializeField, Range(1, 8)] private int _subSamples = 4;
+        [Tooltip("Sample points per voxel edge for rotated and round colliders (how finely a voxel's fill is measured).")]
+        [SerializeField, Range(1, 4)] private int _subSamples = 2;
 
         [Header("Baked (read only)")]
         [SerializeField] private Vector3 _origin;
         [SerializeField] private Vector3Int _brickDims;
+        [SerializeField] private float _bakedCellSize;
+        [SerializeField] private int _bakedSubdivisions;
         [SerializeField] private int[] _brickMap = System.Array.Empty<int>();
         [SerializeField] private byte[] _cells = System.Array.Empty<byte>();
         [SerializeField] private float _bakeSeconds;
-        [SerializeField] private int _solidCells;
+        [SerializeField] private int _closedFaces;
+        [SerializeField] private int _bakeVersion;
 
         public float CellSize { get => _cellSize; set => _cellSize = Mathf.Max(0.1f, value); }
+        public int GeometrySubdivisions { get => _geometrySubdivisions; set => _geometrySubdivisions = Mathf.Clamp(value, 1, 16); }
+        public float GeometryCellSize => _cellSize / _geometrySubdivisions;
         public LayerMask BakeLayers { get => _bakeLayers; set => _bakeLayers = value; }
         public float DefaultSuppression { get => _defaultSuppression; set => _defaultSuppression = Mathf.Clamp01(value); }
         public float ReferenceDbPerMetre { get => _referenceDbPerMetre; set => _referenceDbPerMetre = Mathf.Max(0.1f, value); }
         public float DbPerUnit { get => _dbPerUnit; set => _dbPerUnit = Mathf.Clamp(value, 0.1f, 2f); }
-        public int SubSamples { get => _subSamples; set => _subSamples = Mathf.Clamp(value, 1, 8); }
+        public int SubSamples { get => _subSamples; set => _subSamples = Mathf.Clamp(value, 1, 4); }
 
         /// <summary>World position of the minimum corner of cell (0, 0, 0).</summary>
         public Vector3 Origin => _origin;
+
+        /// <summary>Sound cell size the stored data was baked with (the setting may have changed since).</summary>
+        public float BakedCellSize => _bakedCellSize;
+
+        public int BakedSubdivisions => _bakedSubdivisions;
+        public float BakedGeometryCellSize => _bakedSubdivisions > 0 ? _bakedCellSize / _bakedSubdivisions : 0f;
         public Vector3Int BrickDims => _brickDims;
         public Vector3Int CellDims => _brickDims * BrickSize;
         public int[] BrickMap => _brickMap;
         public byte[] Cells => _cells;
         public bool IsBaked => _brickMap != null && _brickMap.Length > 0;
-        public int StoredBricks => _cells == null ? 0 : _cells.Length / BrickCells;
-        public int SolidCells => _solidCells;
+        public int StoredBricks => _cells == null ? 0 : _cells.Length / (BrickCells * CellStride);
+        public int ClosedFaces => _closedFaces;
         public float BakeSeconds => _bakeSeconds;
+
+        /// <summary>Changes on every bake (editor views rebuild when it does).</summary>
+        public int BakeVersion => _bakeVersion;
+
         public long MemoryBytes => (_brickMap?.Length ?? 0) * 4L + (_cells?.Length ?? 0);
 
         /// <summary>Loss per metre (dB) of a material with suppression <paramref name="suppression"/>; infinity at 1.</summary>
@@ -71,40 +103,64 @@ namespace Fixer33.Perception.Hearing
             return _referenceDbPerMetre * suppression / (1f - suppression);
         }
 
-        internal void SetBaked(Vector3 origin, Vector3Int brickDims, int[] brickMap, byte[] cells, float bakeSeconds, int solidCells)
+        internal void SetBaked(Vector3 origin, Vector3Int brickDims, int[] brickMap, byte[] cells, float bakeSeconds, int closedFaces)
         {
             _origin = origin;
             _brickDims = brickDims;
+            _bakedCellSize = _cellSize;
+            _bakedSubdivisions = _geometrySubdivisions;
             _brickMap = brickMap;
             _cells = cells;
             _bakeSeconds = bakeSeconds;
-            _solidCells = solidCells;
+            _closedFaces = closedFaces;
+            _bakeVersion++;
         }
 
-        public void Clear() => SetBaked(Vector3.zero, Vector3Int.zero, System.Array.Empty<int>(), System.Array.Empty<byte>(), 0f, 0);
+        public void Clear()
+        {
+            SetBaked(Vector3.zero, Vector3Int.zero, System.Array.Empty<int>(), System.Array.Empty<byte>(), 0f, 0);
+            _bakedCellSize = 0f;
+        }
 
-        /// <summary>Stored loss byte of a cell (managed copy). 255 outside the grid, 0 in air bricks.</summary>
-        public byte ReadCell(Vector3Int cell)
+        /// <summary>Brick slot of a cell: <see cref="BrickOutside"/> outside the grid or every volume, <see cref="BrickAir"/>, or the slot.</summary>
+        public int BrickSlot(Vector3Int cell)
         {
             Vector3Int dims = CellDims;
             if (cell.x < 0 || cell.y < 0 || cell.z < 0 || cell.x >= dims.x || cell.y >= dims.y || cell.z >= dims.z)
-                return Blocking;
+                return BrickOutside;
+            return _brickMap[(cell.x >> 3) + (cell.y >> 3) * _brickDims.x + (cell.z >> 3) * _brickDims.x * _brickDims.y];
+        }
 
-            int brick = (cell.x >> 3) + (cell.y >> 3) * _brickDims.x + (cell.z >> 3) * _brickDims.x * _brickDims.y;
-            int slot = _brickMap[brick];
+        /// <summary>Stored byte <paramref name="index"/> (0-2 = face +X/+Y/+Z, 3 = fill) of a cell. Outside = 255, air brick = 0.</summary>
+        public byte ReadCell(Vector3Int cell, int index)
+        {
+            int slot = BrickSlot(cell);
             if (slot == BrickOutside)
                 return Blocking;
             if (slot == BrickAir)
                 return 0;
-            return _cells[slot * BrickCells + (cell.x & 7) + (cell.y & 7) * 8 + (cell.z & 7) * 64];
+            int local = (cell.x & 7) + (cell.y & 7) * 8 + (cell.z & 7) * 64;
+            return _cells[(slot * BrickCells + local) * CellStride + index];
+        }
+
+        /// <summary>Loss byte of the face between a cell and its neighbour along <paramref name="axis"/> (+1 or -1 side).</summary>
+        public byte FaceBetween(Vector3Int cell, int axis, int sign)
+        {
+            Vector3Int step = Vector3Int.zero;
+            step[axis] = 1;
+            Vector3Int lower = sign > 0 ? cell : cell - step;
+            if (BrickSlot(lower) == BrickOutside || BrickSlot(lower + step) == BrickOutside)
+                return Blocking;
+            return ReadCell(lower, axis);
         }
 
         public Vector3Int WorldToCell(Vector3 world)
         {
-            Vector3 local = (world - _origin) / _cellSize;
+            Vector3 local = (world - _origin) / _bakedCellSize;
             return new Vector3Int(Mathf.FloorToInt(local.x), Mathf.FloorToInt(local.y), Mathf.FloorToInt(local.z));
         }
 
-        public Vector3 CellCenter(Vector3Int cell) => _origin + ((Vector3)cell + Vector3.one * 0.5f) * _cellSize;
+        public Vector3 CellCenter(Vector3Int cell) => _origin + ((Vector3)cell + Vector3.one * 0.5f) * _bakedCellSize;
+        public Vector3 CellMin(Vector3Int cell) => _origin + (Vector3)cell * _bakedCellSize;
     }
 }

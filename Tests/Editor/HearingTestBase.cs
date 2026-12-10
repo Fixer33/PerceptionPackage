@@ -62,6 +62,13 @@ namespace Fixer33.Perception.Tests
             _owned.Clear();
         }
 
+        /// <summary>Destroyed after the test.</summary>
+        protected T Own<T>(T obj) where T : Object
+        {
+            _owned.Add(obj is Component component ? component.gameObject : obj);
+            return obj;
+        }
+
         internal HearingTestHouse BuildHouse(Vector3 origin)
         {
             HearingTestHouse house = HearingTestHouse.Build(origin);
@@ -72,10 +79,11 @@ namespace Fixer33.Perception.Tests
             return house;
         }
 
-        protected void BakeAndLoad(IReadOnlyList<Bounds> volumes, float cellSize, float thresholdDb)
+        protected void BakeAndLoad(IReadOnlyList<Bounds> volumes, float cellSize, int subdivisions, float thresholdDb)
         {
             Grid = ScriptableObject.CreateInstance<HearingGridData>();
             Grid.CellSize = cellSize;
+            Grid.GeometrySubdivisions = subdivisions;
             _owned.Add(Grid);
             HearingGridBaker.Bake(Grid, volumes);
 

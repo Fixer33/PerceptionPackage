@@ -1,20 +1,25 @@
 using System.Collections.Generic;
 using System.Diagnostics;
+using Unity.Collections;
+using Unity.Jobs;
 using UnityEngine;
 
 namespace Fixer33.Perception.Hearing
 {
     /// <summary>
     /// Bakes physics colliders into a <see cref="HearingGridData"/>. Works in the Editor and at runtime (procedural levels).
-    /// Each cell gets the loss of the strongest collider in it: dB per metre of its material x the thickness it fills in the cell
-    /// (exact for axis-aligned boxes, sub-box sampling otherwise). Dynamic materials are skipped.
+    /// For each brick inside a <see cref="PlayableVolume"/>: rasterize the colliders into geometry voxels (<see cref="GeometryVoxelizer"/>),
+    /// then measure each sound cell's faces on those voxels (<see cref="FaceBakeJob"/>). Dynamic materials are skipped.
     /// </summary>
     public static class HearingGridBaker
     {
-        private static readonly Collider[] Hits = new Collider[64];
-
         /// <summary>Bakes every enabled <see cref="PlayableVolume"/> in the loaded scenes.</summary>
         public static void Bake(HearingGridData data)
+        {
+            Bake(data, FindVolumes());
+        }
+
+        public static List<Bounds> FindVolumes()
         {
             var volumes = new List<Bounds>();
             foreach (var volume in Object.FindObjectsByType<PlayableVolume>(FindObjectsInactive.Exclude, FindObjectsSortMode.None))
@@ -23,7 +28,7 @@ namespace Fixer33.Perception.Hearing
                     volumes.Add(volume.WorldBounds);
             }
 
-            Bake(data, volumes);
+            return volumes;
         }
 
         public static void Bake(HearingGridData data, IReadOnlyList<Bounds> volumes)
@@ -39,6 +44,8 @@ namespace Fixer33.Perception.Hearing
             Physics.SyncTransforms();
 
             float cell = data.CellSize;
+            int n = data.GeometrySubdivisions;
+            float voxel = cell / n;
             Bounds all = volumes[0];
             for (int i = 1; i < volumes.Count; i++)
                 all.Encapsulate(volumes[i]);
@@ -52,58 +59,72 @@ namespace Fixer33.Perception.Hearing
 
             int brickCount = brickDims.x * brickDims.y * brickDims.z;
             var brickMap = new int[brickCount];
-            var cells = new List<byte>(1024 * HearingGridData.BrickCells);
-            var brickCells = new byte[HearingGridData.BrickCells];
-            int layers = data.BakeLayers.value;
+            var cells = new List<byte>(256 * HearingGridData.BrickCells * HearingGridData.CellStride);
             float brickSize = cell * bs;
-            int solid = 0;
+            int closedFaces = 0;
 
-            for (int bz = 0; bz < brickDims.z; bz++)
-            for (int by = 0; by < brickDims.y; by++)
-            for (int bx = 0; bx < brickDims.x; bx++)
+            // The region covers the brick plus the voxels up to the next cells' centres on the + sides (the + faces reach there).
+            int regionEdge = bs * n + n + 1;
+            var regionSize = new Vector3Int(regionEdge, regionEdge, regionEdge);
+
+            using var voxelizer = new GeometryVoxelizer();
+            var brickCells = new NativeArray<byte>(HearingGridData.BrickCells * HearingGridData.CellStride, Allocator.TempJob);
+            var stats = new NativeArray<int>(2, Allocator.TempJob);
+            var managed = new byte[brickCells.Length];
+
+            try
             {
-                int linear = bx + by * brickDims.x + bz * brickDims.x * brickDims.y;
-                Vector3 brickMin = origin + new Vector3(bx, by, bz) * brickSize;
-                var brickBounds = new Bounds(brickMin + Vector3.one * (brickSize * 0.5f), Vector3.one * brickSize);
-
-                if (!IntersectsAny(brickBounds, volumes))
+                for (int bz = 0; bz < brickDims.z; bz++)
+                for (int by = 0; by < brickDims.y; by++)
+                for (int bx = 0; bx < brickDims.x; bx++)
                 {
-                    brickMap[linear] = HearingGridData.BrickOutside;
-                    continue;
-                }
+                    int linear = bx + by * brickDims.x + bz * brickDims.x * brickDims.y;
+                    Vector3 brickMin = origin + new Vector3(bx, by, bz) * brickSize;
+                    var brickBounds = new Bounds(brickMin + Vector3.one * (brickSize * 0.5f), Vector3.one * brickSize);
 
-                if (!Physics.CheckBox(brickBounds.center, brickBounds.extents, Quaternion.identity, layers, QueryTriggerInteraction.Ignore))
-                {
-                    brickMap[linear] = HearingGridData.BrickAir;
-                    continue;
-                }
-
-                bool anySolid = false;
-                for (int z = 0; z < bs; z++)
-                for (int y = 0; y < bs; y++)
-                for (int x = 0; x < bs; x++)
-                {
-                    Vector3 cellMin = brickMin + new Vector3(x, y, z) * cell;
-                    byte value = BakeCell(data, new Bounds(cellMin + Vector3.one * (cell * 0.5f), Vector3.one * cell), layers);
-                    brickCells[x + y * 8 + z * 64] = value;
-                    if (value != 0)
+                    if (!IntersectsAny(brickBounds, volumes))
                     {
-                        anySolid = true;
-                        solid++;
+                        brickMap[linear] = HearingGridData.BrickOutside;
+                        continue;
                     }
-                }
 
-                if (!anySolid)
-                {
-                    brickMap[linear] = HearingGridData.BrickAir;
-                    continue;
-                }
+                    var regionMin = new Vector3Int(bx, by, bz) * (bs * n);
+                    if (!voxelizer.Rasterize(data, origin, voxel, regionMin, regionSize, false))
+                    {
+                        brickMap[linear] = HearingGridData.BrickAir;
+                        continue;
+                    }
 
-                brickMap[linear] = cells.Count / HearingGridData.BrickCells;
-                cells.AddRange(brickCells);
+                    new FaceBakeJob
+                    {
+                        Loss = voxelizer.Loss,
+                        Fraction = voxelizer.Fraction,
+                        RegionSize = new Unity.Mathematics.int3(regionEdge, regionEdge, regionEdge),
+                        Subdivisions = n,
+                        DbPerUnit = data.DbPerUnit,
+                        Cells = brickCells,
+                        Stats = stats,
+                    }.Run();
+
+                    if (stats[1] != 0)
+                    {
+                        brickMap[linear] = HearingGridData.BrickAir;
+                        continue;
+                    }
+
+                    closedFaces += stats[0];
+                    brickMap[linear] = cells.Count / (HearingGridData.BrickCells * HearingGridData.CellStride);
+                    brickCells.CopyTo(managed);
+                    cells.AddRange(managed);
+                }
+            }
+            finally
+            {
+                brickCells.Dispose();
+                stats.Dispose();
             }
 
-            data.SetBaked(origin, brickDims, brickMap, cells.ToArray(), (float)timer.Elapsed.TotalSeconds, solid);
+            data.SetBaked(origin, brickDims, brickMap, cells.ToArray(), (float)timer.Elapsed.TotalSeconds, closedFaces);
         }
 
         private static bool IntersectsAny(Bounds bounds, IReadOnlyList<Bounds> volumes)
@@ -115,97 +136,6 @@ namespace Fixer33.Perception.Hearing
             }
 
             return false;
-        }
-
-        private static byte BakeCell(HearingGridData data, Bounds cellBounds, int layers)
-        {
-            // Slightly smaller box: a wall that only touches the cell face does not count.
-            Vector3 half = cellBounds.extents * 0.999f;
-            int count = Physics.OverlapBoxNonAlloc(cellBounds.center, half, Hits, Quaternion.identity, layers, QueryTriggerInteraction.Ignore);
-            if (count == 0)
-                return 0;
-
-            float loss = 0f;
-            for (int i = 0; i < count; i++)
-            {
-                Collider collider = Hits[i];
-                PerceptionMaterial material = PerceptionMaterial.Find(collider);
-                if (material != null && material.Dynamic)
-                    continue;
-
-                float suppression = material != null && material.Data != null ? material.Data.SoundSuppression : data.DefaultSuppression;
-                float perMetre = data.DbPerMetre(suppression);
-                if (float.IsPositiveInfinity(perMetre))
-                    return HearingGridData.Blocking;
-
-                float thickness = FilledFraction(collider, cellBounds, data.SubSamples) * data.CellSize;
-                loss = Mathf.Max(loss, perMetre * thickness);
-            }
-
-            if (loss <= 0f)
-                return 0;
-
-            int units = Mathf.Max(1, Mathf.RoundToInt(loss / data.DbPerUnit));
-            return (byte)Mathf.Min(units, HearingGridData.MaxLoss);
-        }
-
-        /// <summary>
-        /// Share of the cell the collider fills, as the thickness a sound would cross. Exact for an axis-aligned box; sampled with
-        /// sub-boxes otherwise (at least one sub-box, so a very thin wall is never lost).
-        /// </summary>
-        internal static float FilledFraction(Collider collider, Bounds cellBounds, int subSamples)
-        {
-            if (collider is BoxCollider && IsAxisAligned(collider.transform.rotation))
-            {
-                Bounds box = collider.bounds;
-                Vector3 min = Vector3.Max(box.min, cellBounds.min);
-                Vector3 max = Vector3.Min(box.max, cellBounds.max);
-                Vector3 size = Vector3.Max(max - min, Vector3.zero);
-                float cellVolume = cellBounds.size.x * cellBounds.size.y * cellBounds.size.z;
-                return Mathf.Clamp01(size.x * size.y * size.z / cellVolume);
-            }
-
-            int n = Mathf.Max(1, subSamples);
-            float sub = cellBounds.size.x / n;
-            Vector3 subHalf = Vector3.one * (sub * 0.5f);
-            bool canClosest = collider is BoxCollider || collider is SphereCollider || collider is CapsuleCollider
-                              || (collider is MeshCollider mesh && mesh.convex);
-            int layerMask = 1 << collider.gameObject.layer;
-            int filled = 0;
-
-            for (int z = 0; z < n; z++)
-            for (int y = 0; y < n; y++)
-            for (int x = 0; x < n; x++)
-            {
-                Vector3 center = cellBounds.min + (new Vector3(x, y, z) + Vector3.one * 0.5f) * sub;
-                bool inside;
-                if (canClosest)
-                {
-                    Vector3 delta = collider.ClosestPoint(center) - center;
-                    inside = Mathf.Abs(delta.x) <= subHalf.x && Mathf.Abs(delta.y) <= subHalf.y && Mathf.Abs(delta.z) <= subHalf.z;
-                }
-                else
-                {
-                    inside = Physics.CheckBox(center, subHalf, Quaternion.identity, layerMask, QueryTriggerInteraction.Ignore);
-                }
-
-                if (inside)
-                    filled++;
-            }
-
-            return Mathf.Max(1, filled) / (float)(n * n * n);
-        }
-
-        private static bool IsAxisAligned(Quaternion rotation)
-        {
-            Vector3 e = rotation.eulerAngles;
-            return IsRightAngle(e.x) && IsRightAngle(e.y) && IsRightAngle(e.z);
-        }
-
-        private static bool IsRightAngle(float degrees)
-        {
-            float r = Mathf.Repeat(degrees, 90f);
-            return r < 0.01f || r > 89.99f;
         }
     }
 }

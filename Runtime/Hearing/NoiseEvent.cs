@@ -31,6 +31,10 @@ namespace Fixer33.Perception.Hearing
         /// <summary>Wall-clock fill time in ms when the fill ran synchronously; -1 when it ran as a scheduled job.</summary>
         public double FillMilliseconds { get; internal set; } = -1;
 
+        /// <summary>
+        /// True once the fill has finished and been collected. A scheduled fill is never waited for: it is collected in the first
+        /// <see cref="HearingWorld"/> update or sample after its job is done, so a noise is heard from the next frame on.
+        /// </summary>
         public bool IsComplete { get; private set; }
 
         /// <summary>True when the fill ran as managed code (Burst off or not compiled yet): much slower.</summary>
@@ -60,6 +64,15 @@ namespace Fixer33.Perception.Hearing
             Instigator = instigator;
         }
 
+        /// <summary>Collects the fill if its job is done; never blocks. Returns <see cref="IsComplete"/>.</summary>
+        internal bool TryComplete()
+        {
+            if (!IsComplete && Handle.IsCompleted)
+                Complete();
+            return IsComplete;
+        }
+
+        /// <summary>Waits for the fill (blocks the calling thread). Only for tests, tools and shutdown.</summary>
         internal void Complete()
         {
             if (IsComplete)

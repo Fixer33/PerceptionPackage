@@ -26,7 +26,7 @@ namespace Fixer33.Perception.Tests
             Report.AppendLine();
             Report.AppendLine($"{System.DateTime.Now:yyyy-MM-dd HH:mm}, Unity {Application.unityVersion}, {SystemInfo.processorType}");
             Report.AppendLine();
-            Report.AppendLine("| Cell | Grid cells | Stored bricks | Memory | Bake | Noise | Threshold | Indoor source: cells (avg) | Indoor fill ms (avg / max) | Outdoor source: cells (avg) | Outdoor fill ms (avg / max) | µs per cell | Pushes per cell | Sample 32 events, ms | Fill code |");
+            Report.AppendLine("| Cell / voxel | Grid cells | Stored bricks | Memory | Bake | Noise | Threshold | Indoor source: cells (avg) | Indoor fill ms (avg / max) | Outdoor source: cells (avg) | Outdoor fill ms (avg / max) | µs per cell | Pushes per cell | Sample 32 events, ms | Fill code |");
             Report.AppendLine("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
         }
 
@@ -39,9 +39,10 @@ namespace Fixer33.Perception.Tests
             UnityEngine.Debug.Log(Report.ToString());
         }
 
-        [TestCase(0.5f)]
-        [TestCase(1f)]
-        public void Block_Of_Nine_Houses(float cellSize)
+        [TestCase(1f, 5)]
+        [TestCase(1f, 10)]
+        [TestCase(0.5f, 5)]
+        public void Block_Of_Nine_Houses(float cellSize, int subdivisions)
         {
             var volumes = new List<Bounds>();
             var points = new List<Vector3>();
@@ -54,11 +55,11 @@ namespace Fixer33.Perception.Tests
                     points.Add(house.Points[room]);
             }
 
-            BakeAndLoad(volumes, cellSize, 20f);
+            BakeAndLoad(volumes, cellSize, subdivisions, 20f);
             double bake = Grid.BakeSeconds;
 
             Vector3Int dims = Grid.CellDims;
-            string gridInfo = $"| {cellSize} m | {dims.x}x{dims.y}x{dims.z} | {Grid.StoredBricks} | {Grid.MemoryBytes / 1024f:F0} KB | {bake:F2} s";
+            string gridInfo = $"| {cellSize} m / {cellSize / subdivisions:0.###} m | {dims.x}x{dims.y}x{dims.z} | {Grid.StoredBricks} | {Grid.MemoryBytes / 1024f:F0} KB | {bake:F2} s";
 
             // Warm up Burst and the allocator.
             World.Emit(points[0] + Feet, 55f, 40f, 1f);

@@ -17,7 +17,10 @@ namespace Fixer33.Perception.Hearing
     {
         public enum FillMode
         {
-            /// <summary>The fill runs as a job on a worker thread; it completes at the end of the frame or when first sampled.</summary>
+            /// <summary>
+            /// The fill runs as a job on a worker thread and is never waited for: the noise is heard once the job is done
+            /// (usually the next frame; a few frames for a gunshot). The main thread only pays to schedule it.
+            /// </summary>
             Scheduled,
 
             /// <summary>The fill runs at once on the calling thread (Burst), and its time is measured. For tests and profiling.</summary>
@@ -32,19 +35,12 @@ namespace Fixer33.Perception.Hearing
         [Tooltip("Threshold used to size fills when no listener is registered, dB.")]
         [SerializeField] private float _defaultThresholdDb = 20f;
 
-        [Tooltip("Cells with less loss than this count as open when finding where a noise seems to come from, dB.")]
+        [Tooltip("Faces with less loss than this count as open when finding where a noise seems to come from, dB.")]
         [SerializeField, Min(0f)] private float _openCellLossDb = 3f;
 
         [Tooltip("Stop each fill as soon as every listener that could hear it is reached (much cheaper). Off = fill to the hearing limit, " +
                  "so a listener that walks in while the noise lasts can still hear it, and the debug field shows the whole spread.")]
         [SerializeField] private bool _stopAtListeners = true;
-
-        [Header("Debug drawing (selected)")]
-        [SerializeField] private bool _drawGrid = true;
-        [SerializeField] private bool _drawLastField = true;
-        [SerializeField] private float _sliceHeight = 1f;
-        [SerializeField, Min(0.1f)] private float _sliceThickness = 0.5f;
-        [SerializeField, Min(100)] private int _maxGizmoCells = 20000;
 
         private readonly List<NoiseEvent> _events = new();
         private readonly List<(int3 cell, float maxAttenuation)> _targetScratch = new();
@@ -52,6 +48,7 @@ namespace Fixer33.Perception.Hearing
         private NativeArray<float> _noTargetLimits;
         private NativeArray<int> _brickMap;
         private NativeArray<byte> _cells;
+        private NativeArray<byte> _openBlock;
         private HearingGridView _view;
         private NoiseEvent _lastEvent;
 
@@ -117,9 +114,13 @@ namespace Fixer33.Perception.Hearing
                 BrickDims = new int3(bricks.x, bricks.y, bricks.z),
                 CellDims = new int3(bricks.x, bricks.y, bricks.z) * HearingGridData.BrickSize,
                 Origin = grid.Origin,
-                CellSize = grid.CellSize,
+                CellSize = grid.BakedCellSize,
                 DbPerUnit = grid.DbPerUnit,
             };
+
+            _openBlock = new NativeArray<byte>(Mathf.Max(1, grid.StoredBricks * HearingGridData.BrickCells), Allocator.Persistent);
+            new OpenBlockJob { Grid = _view, OpenBlock = _openBlock }.Run();
+            _view.OpenBlock = _openBlock;
         }
 
         /// <summary>Releases a noise with a profile.</summary>
@@ -236,8 +237,8 @@ namespace Fixer33.Perception.Hearing
             for (int i = _events.Count - 1; i >= 0; i--)
             {
                 NoiseEvent noise = _events[i];
-                noise.Complete();
-                if (now > noise.EndTime)
+                // A fill still running is kept (even past its end time) until its job is done: disposing it would wait for it.
+                if (noise.TryComplete() && now > noise.EndTime)
                 {
                     noise.Dispose();
                     _events.RemoveAt(i);
@@ -261,7 +262,8 @@ namespace Fixer33.Perception.Hearing
             for (int i = 0; i < _events.Count; i++)
             {
                 NoiseEvent noise = _events[i];
-                noise.Complete();
+                if (!noise.TryComplete())
+                    continue; // still filling on a worker: heard from the next sample after it is done
                 if (!noise.Field.TryGet(_view, ear, out FieldCell cell))
                     continue;
 
@@ -312,7 +314,7 @@ namespace Fixer33.Perception.Hearing
             for (int step = 0; step < 4096 && parent >= 0; step++)
             {
                 int3 candidate = _view.CellFromLinear(parent);
-                if (IsOpenLine(ear, candidate, openUnits))
+                if (_view.IsOpenLine(ear, candidate, openUnits))
                 {
                     best = candidate;
                     misses = 0;
@@ -338,21 +340,11 @@ namespace Fixer33.Perception.Hearing
             return (_view.CellCenter(best), false);
         }
 
-        private bool IsOpenLine(int3 from, int3 to, int openUnits)
+        /// <summary>Waits for every running fill. Blocks the main thread: for tests, tools and loading screens only.</summary>
+        public void CompleteAllFills()
         {
-            float3 a = from;
-            float3 b = to;
-            int steps = (int)math.ceil(math.length(b - a) * 4f);
-            for (int i = 1; i < steps; i++)
-            {
-                int3 cell = (int3)math.round(math.lerp(a, b, (float)i / steps));
-                if (math.all(cell == from) || math.all(cell == to))
-                    continue;
-                if (_view.Read(cell) > openUnits)
-                    return false;
-            }
-
-            return true;
+            foreach (NoiseEvent noise in _events)
+                noise.Complete();
         }
 
         public void ClearEvents()
@@ -369,74 +361,13 @@ namespace Fixer33.Perception.Hearing
                 _brickMap.Dispose();
             if (_cells.IsCreated)
                 _cells.Dispose();
+            if (_openBlock.IsCreated)
+                _openBlock.Dispose();
             if (_noTargets.IsCreated)
                 _noTargets.Dispose();
             if (_noTargetLimits.IsCreated)
                 _noTargetLimits.Dispose();
             _view = default;
-        }
-
-        private void OnDrawGizmosSelected()
-        {
-            if (_grid == null || !_grid.IsBaked)
-                return;
-
-            float cell = _grid.CellSize;
-            Vector3Int dims = _grid.CellDims;
-            int yMin = Mathf.Clamp(Mathf.FloorToInt((_sliceHeight - _sliceThickness * 0.5f - _grid.Origin.y) / cell), 0, dims.y - 1);
-            int yMax = Mathf.Clamp(Mathf.FloorToInt((_sliceHeight + _sliceThickness * 0.5f - _grid.Origin.y) / cell), 0, dims.y - 1);
-            Vector3 size = Vector3.one * (cell * 0.9f);
-            int drawn = 0;
-
-            if (_drawGrid)
-            {
-                float maxLoss = HearingGridData.MaxLoss * _grid.DbPerUnit;
-                for (int y = yMin; y <= yMax && drawn < _maxGizmoCells; y++)
-                for (int z = 0; z < dims.z && drawn < _maxGizmoCells; z++)
-                for (int x = 0; x < dims.x && drawn < _maxGizmoCells; x++)
-                {
-                    var c = new Vector3Int(x, y, z);
-                    byte loss = _grid.ReadCell(c);
-                    if (loss == 0)
-                        continue;
-                    if (loss == HearingGridData.Blocking)
-                    {
-                        // Outside every volume: skip, blocking materials draw black.
-                        int brick = (x >> 3) + (y >> 3) * _grid.BrickDims.x + (z >> 3) * _grid.BrickDims.x * _grid.BrickDims.y;
-                        if (_grid.BrickMap[brick] == HearingGridData.BrickOutside)
-                            continue;
-                        Gizmos.color = new Color(0f, 0f, 0f, 0.8f);
-                    }
-                    else
-                    {
-                        float t = Mathf.Clamp01(loss * _grid.DbPerUnit / Mathf.Min(maxLoss, 40f));
-                        Gizmos.color = Color.Lerp(new Color(0.9f, 0.9f, 0.3f, 0.35f), new Color(0.8f, 0.2f, 0.1f, 0.8f), t);
-                    }
-
-                    Gizmos.DrawCube(_grid.CellCenter(c), size);
-                    drawn++;
-                }
-            }
-
-            if (_drawLastField && Application.isPlaying && _lastEvent != null && IsReady)
-            {
-                _lastEvent.Complete();
-                float range = Mathf.Max(1f, _lastEvent.SourceDb - NoiseListener.LowestThreshold(_defaultThresholdDb));
-                for (int y = yMin; y <= yMax && drawn < _maxGizmoCells; y++)
-                for (int z = 0; z < dims.z && drawn < _maxGizmoCells; z++)
-                for (int x = 0; x < dims.x && drawn < _maxGizmoCells; x++)
-                {
-                    var c = new int3(x, y, z);
-                    if (!_lastEvent.Field.TryGet(_view, c, out FieldCell value))
-                        continue;
-
-                    float t = Mathf.Clamp01(value.Attenuation / range);
-                    Color color = Color.Lerp(new Color(0.1f, 1f, 0.3f, 0.6f), new Color(0.1f, 0.3f, 1f, 0.15f), t);
-                    Gizmos.color = color;
-                    Gizmos.DrawCube(_view.CellCenter(c), size * 0.6f);
-                    drawn++;
-                }
-            }
         }
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]

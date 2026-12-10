@@ -4,12 +4,20 @@ using Unity.Mathematics;
 namespace Fixer33.Perception.Hearing
 {
     /// <summary>
-    /// Read-only, Burst-friendly view of a baked grid (native copies of <see cref="HearingGridData"/>).
+    /// Read-only, Burst-friendly view of a baked grid (native copies of <see cref="HearingGridData"/>). Sound moves between cells across
+    /// faces; a face's loss byte is stored on the cell below it (the one with the smaller coordinate on that axis).
     /// </summary>
     public struct HearingGridView
     {
         [ReadOnly] public NativeArray<int> BrickMap;
+
+        /// <summary><see cref="HearingGridData.CellStride"/> bytes per cell: face +X, +Y, +Z, fill.</summary>
         [ReadOnly] public NativeArray<byte> Cells;
+
+        /// <summary>Optional, one byte per stored cell (see <see cref="OpenBlockJob"/>): 1 = all 26 moves are free.</summary>
+        [ReadOnly, Unity.Collections.LowLevel.Unsafe.NativeDisableContainerSafetyRestriction]
+        public NativeArray<byte> OpenBlock;
+
         public int3 BrickDims;
         public int3 CellDims;
         public float3 Origin;
@@ -39,42 +47,98 @@ namespace Fixer33.Perception.Hearing
             return new int3(rest - y * CellDims.x, y, z);
         }
 
-        /// <summary>Stored loss byte: 255 outside the grid (blocks), 0 in air bricks.</summary>
-        public byte Read(int3 cell)
-        {
-            if (!InBounds(cell))
-                return HearingGridData.Blocking;
+        /// <summary>Brick slot of a cell: <see cref="HearingGridData.BrickOutside"/> outside the grid or every volume, air, or the slot.</summary>
+        public int Slot(int3 cell) => InBounds(cell) ? BrickMap[BrickLinear(cell)] : HearingGridData.BrickOutside;
 
-            int slot = BrickMap[BrickLinear(cell)];
+        public bool IsOutside(int3 cell) => Slot(cell) == HearingGridData.BrickOutside;
+
+        /// <summary>Byte <paramref name="index"/> of a cell (0-2 faces, 3 fill): 255 outside, 0 in air bricks.</summary>
+        public byte Read(int3 cell, int index)
+        {
+            int slot = Slot(cell);
             if (slot == HearingGridData.BrickOutside)
                 return HearingGridData.Blocking;
             if (slot == HearingGridData.BrickAir)
                 return 0;
-            return Cells[slot * HearingGridData.BrickCells + LocalIndex(cell)];
+            return Cells[(slot * HearingGridData.BrickCells + LocalIndex(cell)) * HearingGridData.CellStride + index];
         }
+
+        /// <summary>How full a cell is, 0-255 (255 outside).</summary>
+        public byte Fill(int3 cell) => Read(cell, HearingGridData.FillByte);
+
+        /// <summary>Loss byte of the face between <paramref name="lower"/> and its + neighbour along <paramref name="axis"/>; 255 if either is outside.</summary>
+        public byte FaceAbove(int3 lower, int axis)
+        {
+            int3 upper = lower;
+            upper[axis] += 1;
+            if (IsOutside(lower) || IsOutside(upper))
+                return HearingGridData.Blocking;
+            return Read(lower, axis);
+        }
+
+        /// <summary>
+        /// Loss byte of a move by <paramref name="offset"/> (each component -1, 0 or 1). A straight move crosses one face; a diagonal move
+        /// counts the worst face among all the faces it cuts past (the edges of the little box between the two cells), so it is free only
+        /// through open air. 255 = blocked.
+        /// </summary>
+        public int MoveLoss(int3 cell, int3 offset)
+        {
+            int full = (offset.x != 0 ? 1 : 0) | (offset.y != 0 ? 2 : 0) | (offset.z != 0 ? 4 : 0);
+            int worst = 0;
+            for (int mask = 0; mask < full; mask++)
+            {
+                if ((mask & full) != mask)
+                    continue;
+
+                int3 corner = cell + Partial(offset, mask);
+                for (int axis = 0; axis < 3; axis++)
+                {
+                    int bit = 1 << axis;
+                    if ((full & bit) == 0 || (mask & bit) != 0)
+                        continue;
+
+                    int3 lower = corner;
+                    if (offset[axis] < 0)
+                        lower[axis] -= 1;
+                    int face = FaceAbove(lower, axis);
+                    if (face == HearingGridData.Blocking)
+                        return HearingGridData.Blocking;
+                    worst = math.max(worst, face);
+                }
+            }
+
+            return worst;
+        }
+
+        private static int3 Partial(int3 offset, int mask) =>
+            new((mask & 1) != 0 ? offset.x : 0, (mask & 2) != 0 ? offset.y : 0, (mask & 4) != 0 ? offset.z : 0);
 
         public int3 WorldToCell(float3 world) => (int3)math.floor((world - Origin) / CellSize);
 
         public float3 CellCenter(int3 cell) => Origin + ((float3)cell + 0.5f) * CellSize;
 
         /// <summary>
-        /// True when every cell on the straight segment between two cell centres is open air (loss 0), not counting the two end cells.
-        /// Sampled every quarter cell, so a thin wall cannot be skipped.
+        /// True when the straight segment between two cell centres crosses only faces with at most <paramref name="openUnits"/> loss.
         /// </summary>
-        public bool IsAirLine(int3 from, int3 to)
+        public bool IsOpenLine(int3 from, int3 to, int openUnits)
         {
-            float3 a = (float3)from;
-            float3 b = (float3)to;
-            float length = math.length(b - a);
-            int steps = (int)math.ceil(length * 4f);
-            for (int i = 0; i <= steps; i++)
+            float3 a = from;
+            float3 b = to;
+            int steps = (int)math.ceil(math.length(b - a) * 4f);
+            int3 previous = from;
+            for (int i = 1; i <= steps; i++)
             {
-                float t = steps == 0 ? 0f : (float)i / steps;
-                int3 cell = (int3)math.round(math.lerp(a, b, t));
-                if (math.all(cell == from) || math.all(cell == to))
-                    continue; // the end cells may touch a floor or a wall
-                if (Read(cell) != 0)
+                int3 cell = (int3)math.round(math.lerp(a, b, (float)i / steps));
+                if (math.all(cell == previous))
+                    continue;
+
+                int3 offset = math.clamp(cell - previous, -1, 1);
+                int loss = MoveLoss(previous, offset);
+                if (loss > openUnits)
                     return false;
+                previous += offset;
+                if (!math.all(previous == cell))
+                    return false; // jumped more than one cell (should not happen at quarter-cell steps)
             }
 
             return true;

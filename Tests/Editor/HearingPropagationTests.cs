@@ -1,3 +1,5 @@
+using System.Collections.Generic;
+using System.Diagnostics;
 using Fixer33.Perception.Editor;
 using Fixer33.Perception.Hearing;
 using NUnit.Framework;
@@ -5,35 +7,30 @@ using UnityEngine;
 
 namespace Fixer33.Perception.Tests
 {
-    /// <summary>How sound moves through the test house (threshold 20 dB), at 0.5 m and 1 m cells.</summary>
-    [TestFixture(0.5f)]
-    [TestFixture(1f)]
+    /// <summary>How sound moves through the test house (threshold 20 dB): 0.5 m cells on 0.1 m voxels, 1 m cells on 0.2 m voxels.</summary>
+    [TestFixture(0.5f, 5)]
+    [TestFixture(1f, 5)]
     public sealed class HearingPropagationTests : HearingTestBase
     {
         private const float Threshold = 20f;
         private readonly float _cellSize;
+        private readonly int _subdivisions;
         private HearingTestHouse _house;
 
-        public HearingPropagationTests(float cellSize) => _cellSize = cellSize;
+        public HearingPropagationTests(float cellSize, int subdivisions)
+        {
+            _cellSize = cellSize;
+            _subdivisions = subdivisions;
+        }
 
         [SetUp]
         public void BuildAndBake()
         {
             _house = BuildHouse(Vector3.zero);
-            BakeAndLoad(new[] { _house.Volume }, _cellSize, Threshold);
+            BakeAndLoad(new[] { _house.Volume }, _cellSize, _subdivisions, Threshold);
         }
 
         private Vector3 P(string name) => _house.Points[name];
-
-        /// <summary>
-        /// Known limit of the prototype bake (Design.md 12): a cell takes the loss of the wall it overlaps, so an opening narrower than
-        /// a cell (the 0.6 m vent) closes and a doorway not aligned to the grid picks up wall loss. Re-enable once the bake keeps open passages.
-        /// </summary>
-        private void IgnoreOpeningsBelowCellSize()
-        {
-            if (_cellSize > 0.5f)
-                Assert.Ignore($"openings narrower than the cell or off the grid are not kept yet at {_cellSize} m cells");
-        }
 
         [Test]
         public void SameRoom_MatchesStraightLineFalloff()
@@ -48,7 +45,6 @@ namespace Fixer33.Perception.Tests
         [Test]
         public void OpenDoorway_HeardInNextRoom_FromTheDoorway()
         {
-            IgnoreOpeningsBelowCellSize();
             Assert.That(Hear(P("A") + Feet, 55f, P("B") + Ear, Threshold, out HeardNoise heard), "not heard through the open doorway");
             Assert.That(heard.MaterialLoss, Is.LessThan(5f), "the doorway path should be (almost) free");
             Assert.That(heard.SourceInPlainLine, Is.False);
@@ -66,7 +62,6 @@ namespace Fixer33.Perception.Tests
         [Test]
         public void Vent_ConnectsGroundRoomToUpperRoom()
         {
-            IgnoreOpeningsBelowCellSize();
             Assert.That(Hear(P("A") + Feet, 55f, P("D") + Ear, Threshold, out HeardNoise heard), "not heard through the vent");
             Assert.That(heard.MaterialLoss, Is.LessThan(10f), "the vent path should beat the concrete floor");
             Assert.That(Vector3.Distance(heard.PerceivedPosition, P("Vent")), Is.LessThan(2f), $"perceived {heard.PerceivedPosition}");
@@ -118,6 +113,40 @@ namespace Fixer33.Perception.Tests
             AddListener(P("Outside") + new Vector3(0f, 0f, 200f), Threshold);
             World.StopAtListeners = true;
             Assert.That(World.Emit(P("A") + Feet, 55f, 40f, 1f), Is.Null);
+        }
+
+        [Test]
+        public void DoorSlam_DoesNotLeakPastRoofOrWalls()
+        {
+            // 85 dB with a 20 dB threshold has 65 dB to spend; every way out crosses 0.3 m of concrete (67 dB). Regression: a roof running
+            // through a cell row used to let sound out sideways above it.
+            World.StopAtListeners = false;
+            Assert.That(Hear(P("B") + Feet, 85f, P("Outside") + Ear, Threshold, out _), Is.False, "heard outside");
+            Assert.That(Hear(P("B") + Feet, 85f, P("E") + Ear, Threshold, out _), Is.True, "not heard upstairs");
+        }
+
+        [Test]
+        public void ScheduledFill_EmitAndSampleInOneFrame_NeverWaits()
+        {
+            // A gunshot fill takes 30-200 ms of worker time. Emitting it and sampling in the same frame must not wait for it:
+            // the sample skips the running fill, and the noise is heard once the job is done.
+            World.Mode = HearingWorld.FillMode.Scheduled;
+            World.StopAtListeners = false;
+            var results = new List<HeardNoise>();
+
+            var timer = Stopwatch.StartNew();
+            NoiseEvent noise = World.Emit(P("B") + Feet, 120f, 60f, 1f);
+            World.Sample(P("E") + Ear, Threshold, results);
+            double mainThreadMs = timer.Elapsed.TotalMilliseconds;
+
+            Assert.That(noise, Is.Not.Null);
+            Assert.That(noise.IsComplete, Is.False, "the sample waited for the fill");
+            Assert.That(results, Is.Empty, "a fill still running must not be heard yet");
+            Assert.That(mainThreadMs, Is.LessThan(2.0), "emit + sample on the main thread");
+
+            World.CompleteAllFills();
+            World.Sample(P("E") + Ear, Threshold, results);
+            Assert.That(results, Has.Count.EqualTo(1), "heard once the fill is done");
         }
 
         [Test]
