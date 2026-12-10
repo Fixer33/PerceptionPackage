@@ -41,7 +41,6 @@ namespace Fixer33.Perception.Hearing
         [ReadOnly] public NativeArray<BoundaryCell> Boundary;
 
         [ReadOnly] public NativeArray<int2> BoundaryRanges;
-        [ReadOnly] public NativeHashMap<int, int> BoundaryIndex;
 
         /// <summary>The source in cell units (grid-local; a cell's centre is cell + 0.5).</summary>
         public float3 SourcePoint;
@@ -52,10 +51,12 @@ namespace Fixer33.Perception.Hearing
         /// <summary>Output: where the sound leaves the volumes for the open air (indoor sources only), neighbouring exits merged.</summary>
         public NativeList<NoiseExit> Exits;
 
+        /// <summary>A queued cell. Nodes of one bucket form a linked list through <see cref="Next"/>.</summary>
         public struct HeapNode
         {
             public float Key;
             public int3 Cell;
+            public int Next;
         }
 
         private int _pushes;
@@ -67,8 +68,12 @@ namespace Fixer33.Perception.Hearing
         [NativeDisableContainerSafetyRestriction] private NativeArray<bool> _targetDone;
         [NativeDisableContainerSafetyRestriction] private NativeArray<float> _targetMaxKey;
         private int _targetsLeft;
-        [NativeDisableContainerSafetyRestriction] private NativeArray<int> _slots;
-        [NativeDisableContainerSafetyRestriction] private NativeArray<byte> _faces;
+        [NativeDisableContainerSafetyRestriction] private NativeArray<int> _heads;
+        [NativeDisableContainerSafetyRestriction] private NativeArray<int3> _moveOffsets;
+        [NativeDisableContainerSafetyRestriction] private NativeArray<int> _moveKinds;
+        private int _current;
+        private int _queued;
+        private uint _bucketBase;
         [NativeDisableContainerSafetyRestriction] private NativeList<NoiseExit> _rawExits;
 
         public void Execute()
@@ -104,9 +109,26 @@ namespace Fixer33.Perception.Hearing
             for (int t = 0; t < targetCount; t++)
                 _targetMaxKey[t] = math.pow(10f, TargetMaxAttenuation[t] / 20f);
 
-            // The 3x3x3 neighbourhood: brick slots of the 27 cells, and the faces between them (index axis * 27 + cell index).
-            _slots = new NativeArray<int>(27, Allocator.Temp, NativeArrayOptions.UninitializedMemory);
-            _faces = new NativeArray<byte>(81, Allocator.Temp, NativeArrayOptions.UninitializedMemory);
+            // Bucket queue on the float bits of the key: monotonic for positive floats and close to a logarithm. 7 mantissa bits per
+            // bucket = 0.07 dB wide; inside a bucket the order is arbitrary, and a cell improved later is simply expanded again.
+            _bucketBase = math.asuint(1f) >> 16;
+            _heads = new NativeArray<int>(Bucket(_maxKey) + 2, Allocator.Temp, NativeArrayOptions.UninitializedMemory);
+            for (int i = 0; i < _heads.Length; i++)
+                _heads[i] = -1;
+            _current = 0;
+            _queued = 0;
+
+            _moveOffsets = new NativeArray<int3>(26, Allocator.Temp, NativeArrayOptions.UninitializedMemory);
+            _moveKinds = new NativeArray<int>(26, Allocator.Temp, NativeArrayOptions.UninitializedMemory);
+            for (int i = 0; i < 27; i++)
+            {
+                if (i == 13)
+                    continue;
+                int3 d = HoodCell(i);
+                int bit = i < 13 ? i : i - 1;
+                _moveOffsets[bit] = d;
+                _moveKinds[bit] = math.abs(d.x) + math.abs(d.y) + math.abs(d.z);
+            }
             _rawExits = new NativeList<NoiseExit>(64, Allocator.Temp);
             bool handover = Boundary.IsCreated && Boundary.Length > 0;
 
@@ -146,8 +168,9 @@ namespace Fixer33.Perception.Hearing
                 }
             }
 
-            _slots.Dispose();
-            _faces.Dispose();
+            _heads.Dispose();
+            _moveOffsets.Dispose();
+            _moveKinds.Dispose();
             _factors.Dispose();
             _steps.Dispose();
             _targetMaxKey.Dispose();
@@ -157,7 +180,7 @@ namespace Fixer33.Perception.Hearing
             Stats[3] = _pushes;
         }
 
-        /// <summary>Dijkstra until the heap is empty (or every target listener is reached).</summary>
+        /// <summary>Dijkstra until the queue is empty (or every target listener is reached).</summary>
         private void Run()
         {
             float cellSize = Grid.CellSize;
@@ -165,11 +188,14 @@ namespace Fixer33.Perception.Hearing
             int targetCount = TargetCells.IsCreated ? TargetCells.Length : 0;
             bool handover = Boundary.IsCreated && Boundary.Length > 0;
 
-            while (Heap.Length > 0)
+            while (_queued > 0)
             {
                 HeapNode node = Pop();
                 int3 cell = node.Cell;
-                FieldCell current = ReadField(cell);
+                int brick = Grid.BrickLinear(cell);
+                int local = HearingGridView.LocalIndex(cell);
+                int fieldBase = Field.BrickSlots[brick] * HearingGridData.BrickCells; // the cell is in the field, so its brick has a slot
+                FieldCell current = Field.Cells[fieldBase + local];
                 if (node.Key > current.Key)
                     continue; // stale entry, a cheaper path was found later
 
@@ -177,9 +203,18 @@ namespace Fixer33.Perception.Hearing
                 int cellLinear = Grid.CellLinear(cell);
                 float currentFactor = current.Key / math.max(1f, current.PathLength); // 10^(face dB / 20) so far
 
+                uint mask = MoveTable.AllFree;
+                int boundary = -1;
+                int moveSlot = Grid.MoveSlots[brick];
+                if (moveSlot >= 0)
+                {
+                    int index = moveSlot * HearingGridData.BrickCells + local;
+                    mask = Grid.MoveMasks[index];
+                    boundary = Grid.BoundaryOf[index];
+                }
+
                 // A cell the sound just came in through from the open air is not an exit: the straight line it came along covers that.
-                if (handover && current.Parent != FieldCell.FromOutdoors && BoundaryRanges[Grid.BrickLinear(cell)].y > 0 &&
-                    BoundaryIndex.TryGetValue(cellLinear, out int boundary))
+                if (handover && boundary >= 0 && current.Parent != FieldCell.FromOutdoors)
                 {
                     // Leaves through the cheapest outside face of the cell (the wall, window or doorway at the volume edge).
                     float exitFactor = Boundary[boundary].MinFactor;
@@ -228,21 +263,30 @@ namespace Fixer33.Perception.Hearing
                         continue; // no listener can hear the noise through this cell
                 }
 
-                bool allOpen = ReadNeighbourhood(cell, _slots, _faces);
+                // Neighbours in the same brick (the cell is not on the brick's border) share its field slot.
+                int3 inBrick = cell & 7;
+                bool interior = math.all(inBrick >= 1) && math.all(inBrick <= 6);
 
-                for (int i = 0; i < 27; i++)
+                uint moves = mask & MoveTable.AllFree;
+                uint lossy = mask >> 26;
+                while (moves != 0)
                 {
-                    if (i == 13)
-                        continue; // the cell itself
+                    int bit = math.tzcnt(moves);
+                    moves &= moves - 1;
+                    int3 d = _moveOffsets[bit];
+                    int kind = _moveKinds[bit];
 
-                    int3 d = HoodCell(i);
-                    int kind = math.abs(d.x) + math.abs(d.y) + math.abs(d.z);
                     int loss = 0;
-                    if (!allOpen)
+                    if (kind == 1 && lossy != 0)
                     {
-                        loss = MoveLoss(_faces, d);
-                        if (loss == HearingGridData.Blocking || (kind > 1 && loss != 0))
-                            continue;
+                        int axis = d.x != 0 ? 0 : (d.y != 0 ? 1 : 2);
+                        int k = axis * 2 + (d[axis] > 0 ? 1 : 0);
+                        if ((lossy & (1u << k)) != 0)
+                        {
+                            // The face byte sits on the lower cell: this one for + moves, the neighbour for - moves.
+                            int3 lower = d[axis] > 0 ? cell : cell + d;
+                            loss = Grid.Read(lower, axis);
+                        }
                     }
 
                     float path = current.PathLength + _steps[kind] * cellSize;
@@ -254,7 +298,7 @@ namespace Fixer33.Perception.Hearing
                         continue;
 
                     int3 next = cell + d;
-                    int fieldIndex = FieldIndex(next);
+                    int fieldIndex = interior ? fieldBase + HearingGridView.LocalIndex(next) : FieldIndex(next);
                     if (fieldIndex >= 0 && key >= Field.Cells[fieldIndex].Key)
                         continue;
 
@@ -283,6 +327,10 @@ namespace Fixer33.Perception.Hearing
                 float metres = math.min(_maxKey / e.Factor, MaxPathLength) - e.Path;
                 reach[i] = metres / cellSize;
             }
+
+            float cheapestSource = float.PositiveInfinity;
+            for (int i = 0; i < sources.Length; i++)
+                cheapestSource = math.min(cheapestSource, sources[i].Factor);
 
             var candidates = new NativeList<int>(sources.Length, Allocator.Temp);
             for (int brick = 0; brick < BoundaryRanges.Length; brick++)
@@ -315,6 +363,8 @@ namespace Fixer33.Perception.Hearing
                 for (int k = range.x; k < range.x + range.y; k++)
                 {
                     BoundaryCell b = Boundary[k];
+                    if (b.MinFactor * cheapestSource >= _maxKey)
+                        continue; // a wall no source here can get through, even from 1 m
                     float3 point = (float3)b.Cell + 0.5f;
                     float bestKey = _maxKey;
                     int bestSource = -1;
@@ -401,87 +451,6 @@ namespace Fixer33.Perception.Hearing
             buckets.Dispose();
         }
 
-        /// <summary>Fills the neighbourhood tables; true when all 27 cells are in air bricks (every move is free).</summary>
-        private bool ReadNeighbourhood(int3 cell, NativeArray<int> slots, NativeArray<byte> faces)
-        {
-            int own = Grid.Slot(cell);
-            if (own >= 0 && Grid.OpenBlock.IsCreated)
-            {
-                if (Grid.OpenBlock[own * HearingGridData.BrickCells + HearingGridView.LocalIndex(cell)] != 0)
-                    return true;
-            }
-            else if (own == HearingGridData.BrickAir)
-            {
-                int3 local = cell & 7;
-                if (math.all(local >= 1) && math.all(local <= 6))
-                    return true; // deep inside an air brick: the whole neighbourhood is that brick
-            }
-
-            bool allAir = true;
-            for (int i = 0; i < 27; i++)
-            {
-                int slot = Grid.Slot(cell + HoodCell(i));
-                slots[i] = slot;
-                allAir &= slot == HearingGridData.BrickAir;
-            }
-
-            if (allAir)
-                return true;
-
-            for (int axis = 0; axis < 3; axis++)
-            for (int i = 0; i < 27; i++)
-            {
-                int3 lower = HoodCell(i);
-                if (lower[axis] > 0)
-                    continue; // only faces between cells of the neighbourhood
-
-                int3 upper = lower;
-                upper[axis] += 1;
-                int lowerSlot = slots[i];
-                int upperSlot = slots[HoodIndex(upper)];
-                byte face;
-                if (lowerSlot == HearingGridData.BrickOutside || upperSlot == HearingGridData.BrickOutside)
-                    face = HearingGridData.Blocking;
-                else if (lowerSlot == HearingGridData.BrickAir)
-                    face = 0;
-                else
-                    face = Grid.Cells[(lowerSlot * HearingGridData.BrickCells + HearingGridView.LocalIndex(cell + lower)) * HearingGridData.CellStride + axis];
-                faces[axis * 27 + i] = face;
-            }
-
-            return false;
-        }
-
-        /// <summary>Same as <see cref="HearingGridView.MoveLoss"/>, read from the neighbourhood table.</summary>
-        private static int MoveLoss(NativeArray<byte> faces, int3 offset)
-        {
-            int full = (offset.x != 0 ? 1 : 0) | (offset.y != 0 ? 2 : 0) | (offset.z != 0 ? 4 : 0);
-            int worst = 0;
-            for (int mask = 0; mask < full; mask++)
-            {
-                if ((mask & full) != mask)
-                    continue;
-
-                int3 corner = new((mask & 1) != 0 ? offset.x : 0, (mask & 2) != 0 ? offset.y : 0, (mask & 4) != 0 ? offset.z : 0);
-                for (int axis = 0; axis < 3; axis++)
-                {
-                    int bit = 1 << axis;
-                    if ((full & bit) == 0 || (mask & bit) != 0)
-                        continue;
-
-                    int3 lower = corner;
-                    if (offset[axis] < 0)
-                        lower[axis] -= 1;
-                    int face = faces[axis * 27 + HoodIndex(lower)];
-                    if (face == HearingGridData.Blocking)
-                        return HearingGridData.Blocking;
-                    worst = math.max(worst, face);
-                }
-            }
-
-            return worst;
-        }
-
         /// <summary>The start cell, or the emptiest cell next to it when the source sits inside a floor or a wall.</summary>
         private bool FindStart(int3 cell, out int3 start)
         {
@@ -517,7 +486,6 @@ namespace Fixer33.Perception.Hearing
             return new int3(rest - y * 3 - 1, y - 1, z - 1);
         }
 
-        private static int HoodIndex(int3 d) => (d.x + 1) + (d.y + 1) * 3 + (d.z + 1) * 9;
 
         /// <summary>Index of a cell in <see cref="NoiseField.Cells"/>, -1 when its brick has no slot yet.</summary>
         private int FieldIndex(int3 cell)
@@ -554,50 +522,30 @@ namespace Fixer33.Perception.Hearing
             Field.Cells[slot * HearingGridData.BrickCells + HearingGridView.LocalIndex(cell)] = value;
         }
 
+        private int Bucket(float key) => (int)((math.asuint(math.max(1f, key)) >> 16) - _bucketBase);
+
         private void Push(float key, int3 cell)
         {
             _pushes++;
-            Heap.Add(new HeapNode { Key = key, Cell = cell });
-            int i = Heap.Length - 1;
-            while (i > 0)
-            {
-                int parent = (i - 1) >> 1;
-                HeapNode up = Heap[parent];
-                HeapNode down = Heap[i];
-                if (up.Key <= down.Key)
-                    break;
-                Heap[parent] = down;
-                Heap[i] = up;
-                i = parent;
-            }
+            int bucket = math.min(Bucket(key), _heads.Length - 1);
+            Heap.Add(new HeapNode { Key = key, Cell = cell, Next = _heads[bucket] });
+            _heads[bucket] = Heap.Length - 1;
+            _queued++;
+            if (bucket < _current)
+                _current = bucket;
         }
 
         private HeapNode Pop()
         {
-            HeapNode top = Heap[0];
-            int last = Heap.Length - 1;
-            Heap[0] = Heap[last];
-            Heap.ResizeUninitialized(last);
-
-            int count = Heap.Length;
-            int i = 0;
-            while (true)
-            {
-                int left = i * 2 + 1;
-                if (left >= count)
-                    break;
-                int right = left + 1;
-                int smallest = right < count && Heap[right].Key < Heap[left].Key ? right : left;
-                HeapNode node = Heap[i];
-                HeapNode child = Heap[smallest];
-                if (node.Key <= child.Key)
-                    break;
-                Heap[i] = child;
-                Heap[smallest] = node;
-                i = smallest;
-            }
-
-            return top;
+            while (_heads[_current] < 0)
+                _current++;
+            int index = _heads[_current];
+            HeapNode node = Heap[index];
+            _heads[_current] = node.Next;
+            _queued--;
+            if (_queued == 0)
+                Heap.Clear(); // every bucket is empty: the node pool can start over
+            return node;
         }
     }
 }

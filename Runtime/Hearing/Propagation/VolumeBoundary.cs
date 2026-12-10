@@ -1,5 +1,7 @@
 using System;
+using Unity.Burst;
 using Unity.Collections;
+using Unity.Jobs;
 using Unity.Mathematics;
 
 namespace Fixer33.Perception.Hearing
@@ -71,50 +73,79 @@ namespace Fixer33.Perception.Hearing
                 Index = new NativeHashMap<int, int>(math.max(1, cells.Length), Allocator.Persistent),
             };
 
-            if (loss.Length != cells.Length * 6)
+            if (loss.Length != cells.Length * 6 || cells.Length == 0)
                 return boundary; // baked before the hand-over existed: no outdoor hearing until re-baked
 
-            for (int i = 0; i < cells.Length; i++)
+            var cellArray = new NativeArray<int>(cells, Allocator.TempJob);
+            var lossArray = new NativeArray<byte>(loss, Allocator.TempJob);
+            new BuildJob
             {
-                int3 cell = grid.CellFromLinear(cells[i]);
-                float3 normal = float3.zero;
-                float3 neg = float.PositiveInfinity;
-                float3 pos = float.PositiveInfinity;
-                for (int k = 0; k < 6; k++)
-                {
-                    int axis = k >> 1;
-                    int3 d = int3.zero;
-                    d[axis] = (k & 1) == 0 ? -1 : 1;
-                    if (!grid.IsOutside(cell + d))
-                        continue;
-                    normal += d;
-                    byte value = loss[i * 6 + k];
-                    if (value == HearingGridData.Blocking)
-                        continue;
-                    float factor = math.pow(10f, value * dbPerUnit / 20f);
-                    if ((k & 1) == 0)
-                        neg[axis] = factor;
-                    else
-                        pos[axis] = factor;
-                }
-
-                int brick = grid.BrickLinear(cell);
-                int2 range = boundary.BrickRanges[brick];
-                if (range.y == 0)
-                    range.x = boundary.Cells.Length;
-                range.y++;
-                boundary.BrickRanges[brick] = range;
-                boundary.Index.TryAdd(cells[i], boundary.Cells.Length);
-                boundary.Cells.Add(new BoundaryCell
-                {
-                    Cell = cell,
-                    Normal = math.normalizesafe(normal, new float3(0f, 1f, 0f)),
-                    FactorNeg = neg,
-                    FactorPos = pos,
-                });
-            }
-
+                Grid = grid,
+                CellIndices = cellArray,
+                Loss = lossArray,
+                DbPerUnit = dbPerUnit,
+                Cells = boundary.Cells,
+                BrickRanges = boundary.BrickRanges,
+                Index = boundary.Index,
+            }.Run();
+            cellArray.Dispose();
+            lossArray.Dispose();
             return boundary;
+        }
+
+        [BurstCompile(CompileSynchronously = true)]
+        private struct BuildJob : IJob
+        {
+            public HearingGridView Grid;
+            [ReadOnly] public NativeArray<int> CellIndices;
+            [ReadOnly] public NativeArray<byte> Loss;
+            public float DbPerUnit;
+            public NativeList<BoundaryCell> Cells;
+            public NativeArray<int2> BrickRanges;
+            public NativeHashMap<int, int> Index;
+
+            public void Execute()
+            {
+                for (int i = 0; i < CellIndices.Length; i++)
+                {
+                    int3 cell = Grid.CellFromLinear(CellIndices[i]);
+                    float3 normal = float3.zero;
+                    float3 neg = float.PositiveInfinity;
+                    float3 pos = float.PositiveInfinity;
+                    for (int k = 0; k < 6; k++)
+                    {
+                        int axis = k >> 1;
+                        int3 d = int3.zero;
+                        d[axis] = (k & 1) == 0 ? -1 : 1;
+                        if (!Grid.IsOutside(cell + d))
+                            continue;
+                        normal += d;
+                        byte value = Loss[i * 6 + k];
+                        if (value == HearingGridData.Blocking)
+                            continue;
+                        float factor = math.pow(10f, value * DbPerUnit / 20f);
+                        if ((k & 1) == 0)
+                            neg[axis] = factor;
+                        else
+                            pos[axis] = factor;
+                    }
+
+                    int brick = Grid.BrickLinear(cell);
+                    int2 range = BrickRanges[brick];
+                    if (range.y == 0)
+                        range.x = Cells.Length;
+                    range.y++;
+                    BrickRanges[brick] = range;
+                    Index.TryAdd(CellIndices[i], Cells.Length);
+                    Cells.Add(new BoundaryCell
+                    {
+                        Cell = cell,
+                        Normal = math.normalizesafe(normal, new float3(0f, 1f, 0f)),
+                        FactorNeg = neg,
+                        FactorPos = pos,
+                    });
+                }
+            }
         }
 
         public void Dispose()

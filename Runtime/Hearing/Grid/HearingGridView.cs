@@ -14,9 +14,15 @@ namespace Fixer33.Perception.Hearing
         /// <summary><see cref="HearingGridData.CellStride"/> bytes per cell: face +X, +Y, +Z, fill.</summary>
         [ReadOnly] public NativeArray<byte> Cells;
 
-        /// <summary>Optional, one byte per stored cell (see <see cref="OpenBlockJob"/>): 1 = all 26 moves are free.</summary>
+        /// <summary>Move masks built at load (see <see cref="MoveTable"/>); the fill needs them.</summary>
         [ReadOnly, Unity.Collections.LowLevel.Unsafe.NativeDisableContainerSafetyRestriction]
-        public NativeArray<byte> OpenBlock;
+        public NativeArray<int> MoveSlots;
+
+        [ReadOnly, Unity.Collections.LowLevel.Unsafe.NativeDisableContainerSafetyRestriction]
+        public NativeArray<uint> MoveMasks;
+
+        [ReadOnly, Unity.Collections.LowLevel.Unsafe.NativeDisableContainerSafetyRestriction]
+        public NativeArray<int> BoundaryOf;
 
         public int3 BrickDims;
         public int3 CellDims;

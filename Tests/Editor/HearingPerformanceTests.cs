@@ -26,8 +26,8 @@ namespace Fixer33.Perception.Tests
             Report.AppendLine();
             Report.AppendLine($"{System.DateTime.Now:yyyy-MM-dd HH:mm}, Unity {Application.unityVersion}, {SystemInfo.processorType}");
             Report.AppendLine();
-            Report.AppendLine("| Cell / voxel | Grid cells | Stored bricks | Memory | Bake | Noise | Threshold | Indoor source: cells (avg) | Indoor fill ms (avg / max) | Outdoor source: cells (avg) | Outdoor fill ms (avg / max) | µs per cell | Pushes per cell | Sample 32 events, ms | Fill code |");
-            Report.AppendLine("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
+            Report.AppendLine("| Cell / voxel | Grid cells | Stored bricks | Memory | Bake | Load | Noise | Threshold | Indoor source: cells (avg) | Indoor fill ms (avg / max) | Outdoor source: cells (avg) | Outdoor fill ms (avg / max) | µs per cell | Pushes per cell | Sample 32 events, ms | Fill code |");
+            Report.AppendLine("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
         }
 
         [OneTimeTearDown]
@@ -57,9 +57,13 @@ namespace Fixer33.Perception.Tests
 
             BakeAndLoad(volumes, cellSize, subdivisions, 20f);
             double bake = Grid.BakeSeconds;
+            World.LoadGrid(Grid); // warm up the load jobs
+            var loadTimer = Stopwatch.StartNew();
+            World.LoadGrid(Grid);
+            double loadMs = loadTimer.Elapsed.TotalMilliseconds;
 
             Vector3Int dims = Grid.CellDims;
-            string gridInfo = $"| {cellSize} m / {cellSize / subdivisions:0.###} m | {dims.x}x{dims.y}x{dims.z} | {Grid.StoredBricks} | {Grid.MemoryBytes / 1024f:F0} KB | {bake:F2} s";
+            string gridInfo = $"| {cellSize} m / {cellSize / subdivisions:0.###} m | {dims.x}x{dims.y}x{dims.z} | {Grid.StoredBricks} | {Grid.MemoryBytes / 1024f:F0} KB | {bake:F2} s | {loadMs:F1} ms";
 
             // Warm up Burst and the allocator.
             World.Emit(points[0] + Feet, 55f, 40f, 1f);

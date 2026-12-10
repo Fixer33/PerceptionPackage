@@ -1,5 +1,7 @@
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Threading;
+using Unity.Jobs;
 using Fixer33.Perception.Editor;
 using Fixer33.Perception.Hearing;
 using NUnit.Framework;
@@ -128,8 +130,8 @@ namespace Fixer33.Perception.Tests
         [Test]
         public void ScheduledFill_EmitAndSampleInOneFrame_NeverWaits()
         {
-            // A gunshot fill takes 30-200 ms of worker time. Emitting it and sampling in the same frame must not wait for it:
-            // the sample skips the running fill, and the noise is heard once the job is done.
+            // Emitting a noise and sampling in the same frame must not wait for its fill: the sample skips the running fill, and the
+            // noise is heard once the job is done. A gate job holds the fill back so it is surely still running when sampled.
             World.StopAtListeners = false;
             World.Mode = HearingWorld.FillMode.Scheduled;
             var results = new List<HeardNoise>();
@@ -140,15 +142,26 @@ namespace Fixer33.Perception.Tests
             World.CompleteAllFills();
             World.ClearEvents();
 
-            var timer = Stopwatch.StartNew();
-            NoiseEvent noise = World.Emit(P("B") + Feet, 120f, 60f, 1f);
-            World.Sample(P("E") + Ear, Threshold, results);
-            double mainThreadMs = timer.Elapsed.TotalMilliseconds;
+            GateJob.Open = 0;
+            World.FillDependency = new GateJob().Schedule();
+            JobHandle.ScheduleBatchedJobs();
+            try
+            {
+                var timer = Stopwatch.StartNew();
+                NoiseEvent noise = World.Emit(P("B") + Feet, 120f, 60f, 1f);
+                World.Sample(P("E") + Ear, Threshold, results);
+                double mainThreadMs = timer.Elapsed.TotalMilliseconds;
 
-            Assert.That(noise, Is.Not.Null);
-            Assert.That(noise.IsComplete, Is.False, "the sample waited for the fill");
-            Assert.That(results, Is.Empty, "a fill still running must not be heard yet");
-            Assert.That(mainThreadMs, Is.LessThan(1.0), "emit + sample on the main thread (about 0.1 ms measured)");
+                Assert.That(noise, Is.Not.Null);
+                Assert.That(noise.IsComplete, Is.False, "the sample waited for the fill");
+                Assert.That(results, Is.Empty, "a fill still running must not be heard yet");
+                Assert.That(mainThreadMs, Is.LessThan(1.0), "emit + sample on the main thread (about 0.1 ms measured)");
+            }
+            finally
+            {
+                Interlocked.Exchange(ref GateJob.Open, 1);
+                World.FillDependency = default;
+            }
 
             World.CompleteAllFills();
             World.Sample(P("E") + Ear, Threshold, results);
@@ -159,6 +172,19 @@ namespace Fixer33.Perception.Tests
         public void QuieterThanThreshold_NotReleasedAtAll()
         {
             Assert.That(World.Emit(P("A") + Feet, 10f, 40f, 1f), Is.Null, "a noise below every threshold makes no event");
+        }
+
+        /// <summary>A worker job that waits until <see cref="Open"/> is set (managed, not Burst: it reads a static).</summary>
+        private struct GateJob : IJob
+        {
+            public static int Open;
+
+            public void Execute()
+            {
+                var wait = Stopwatch.StartNew();
+                while (Volatile.Read(ref Open) == 0 && wait.ElapsedMilliseconds < 5000)
+                    Thread.Yield();
+            }
         }
 
         private static float Flat(Vector3 v) => new Vector2(v.x, v.z).magnitude;

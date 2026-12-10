@@ -48,7 +48,10 @@ namespace Fixer33.Perception.Hearing
         private NativeArray<float> _noTargetLimits;
         private NativeArray<int> _brickMap;
         private NativeArray<byte> _cells;
-        private NativeArray<byte> _openBlock;
+        private MoveTable _moves;
+
+        /// <summary>Tests only: scheduled fills wait for this handle (holds a fill back deterministically).</summary>
+        internal JobHandle FillDependency;
         private VolumeBoundary _boundary;
         private HearingGridView _view;
         private NoiseEvent _lastEvent;
@@ -119,10 +122,11 @@ namespace Fixer33.Perception.Hearing
                 DbPerUnit = grid.DbPerUnit,
             };
 
-            _openBlock = new NativeArray<byte>(Mathf.Max(1, grid.StoredBricks * HearingGridData.BrickCells), Allocator.Persistent);
-            new OpenBlockJob { Grid = _view, OpenBlock = _openBlock }.Run();
-            _view.OpenBlock = _openBlock;
             _boundary = VolumeBoundary.Build(_view, grid, grid.DbPerUnit);
+            _moves = MoveTable.Build(_view, _boundary);
+            _view.MoveSlots = _moves.BrickSlots;
+            _view.MoveMasks = _moves.Masks;
+            _view.BoundaryOf = _moves.BoundaryOf;
         }
 
         /// <summary>Releases a noise with a profile.</summary>
@@ -222,7 +226,6 @@ namespace Fixer33.Perception.Hearing
                 TargetMaxAttenuation = targetLimits.IsCreated ? targetLimits : _noTargetLimits,
                 Boundary = _boundary.Cells.AsArray(),
                 BoundaryRanges = _boundary.BrickRanges,
-                BoundaryIndex = _boundary.Index,
                 SourcePoint = ((float3)(Vector3)position - _view.Origin) / _view.CellSize,
                 OutdoorSource = noise.OutdoorSource,
                 Exits = noise.Exits,
@@ -237,7 +240,7 @@ namespace Fixer33.Perception.Hearing
             }
             else
             {
-                noise.Handle = job.Schedule();
+                noise.Handle = job.Schedule(FillDependency);
                 JobHandle.ScheduleBatchedJobs();
             }
 
@@ -447,8 +450,8 @@ namespace Fixer33.Perception.Hearing
                 _brickMap.Dispose();
             if (_cells.IsCreated)
                 _cells.Dispose();
-            if (_openBlock.IsCreated)
-                _openBlock.Dispose();
+            _moves.Dispose();
+            _moves = default;
             _boundary.Dispose();
             _boundary = default;
             if (_noTargets.IsCreated)
