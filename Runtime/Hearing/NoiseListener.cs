@@ -21,6 +21,8 @@ namespace Fixer33.Perception.Hearing
         private readonly List<HeardNoise> _heard = new();
         private readonly Dictionary<int, (Vector3 position, bool plain)> _perceivedCache = new();
         private readonly List<int> _staleKeys = new();
+        private int _prunedVersion = -1;
+        private static readonly System.Comparison<HeardNoise> Louder = (a, b) => b.LevelDb.CompareTo(a.LevelDb);
 
         public static IReadOnlyList<NoiseListener> All => Enabled;
 
@@ -82,29 +84,20 @@ namespace Fixer33.Perception.Hearing
             }
 
             world.Sample(EarPosition, _thresholdDb, _heard, _perceivedCache);
-            _heard.Sort((a, b) => b.LevelDb.CompareTo(a.LevelDb));
+            _heard.Sort(Louder);
             ForgetEndedEvents(world);
         }
 
         private void ForgetEndedEvents(HearingWorld world)
         {
-            if (_perceivedCache.Count == 0)
+            if (_perceivedCache.Count == 0 || _prunedVersion == world.EventsVersion)
                 return;
 
+            _prunedVersion = world.EventsVersion;
             _staleKeys.Clear();
             foreach (int id in _perceivedCache.Keys)
             {
-                bool active = false;
-                foreach (NoiseEvent noise in world.ActiveEvents)
-                {
-                    if (noise.Id == id)
-                    {
-                        active = true;
-                        break;
-                    }
-                }
-
-                if (!active)
+                if (!world.IsActive(id))
                     _staleKeys.Add(id);
             }
 

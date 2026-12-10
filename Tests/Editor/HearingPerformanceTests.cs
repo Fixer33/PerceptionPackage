@@ -26,8 +26,8 @@ namespace Fixer33.Perception.Tests
             Report.AppendLine();
             Report.AppendLine($"{System.DateTime.Now:yyyy-MM-dd HH:mm}, Unity {Application.unityVersion}, {SystemInfo.processorType}");
             Report.AppendLine();
-            Report.AppendLine("| Cell / voxel | Grid cells | Stored bricks | Memory | Bake | Load | Noise | Threshold | Indoor source: cells (avg) | Indoor fill ms (avg / max) | Outdoor source: cells (avg) | Outdoor fill ms (avg / max) | µs per cell | Pushes per cell | Sample 32 events, ms | Fill code |");
-            Report.AppendLine("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
+            Report.AppendLine("| Cell / voxel | Grid cells | Stored bricks | Memory | Bake | Load | Noise | Threshold | Indoor source: cells (avg) | Indoor fill ms (avg / max) | Outdoor source: cells (avg) | Outdoor fill ms (avg / max) | µs per cell | Pushes per cell | Sample 32 events, ms | First hear, ms | Fill code |");
+            Report.AppendLine("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
         }
 
         [OneTimeTearDown]
@@ -117,8 +117,15 @@ namespace Fixer33.Perception.Tests
             var caches = new List<Dictionary<int, (Vector3, bool)>>();
             foreach (Vector3 _ in points)
                 caches.Add(new Dictionary<int, (Vector3, bool)>());
-            const int samples = 2000;
+            // First hear: every listener once, with the perceived-position walk of each noise it hears (cached after that).
             var timer = Stopwatch.StartNew();
+            for (int i = 0; i < points.Count; i++)
+                World.Sample(points[i] + Ear, threshold, results, caches[i]);
+            double firstMs = timer.Elapsed.TotalMilliseconds / points.Count;
+
+            // Steady state: what a listener costs every frame.
+            const int samples = 2000;
+            timer.Restart();
             for (int i = 0; i < samples; i++)
                 World.Sample(points[i % points.Count] + Ear, threshold, results, caches[i % points.Count]);
             double sampleMs = timer.Elapsed.TotalMilliseconds / samples;
@@ -126,7 +133,7 @@ namespace Fixer33.Perception.Tests
             long allCells = inside.Cells + outside.Cells;
             double perCell = allCells > 0 ? (inside.Ms + outside.Ms) * 1000.0 / allCells : 0;
             Report.AppendLine($"{gridInfo} | {label} | {threshold} dB | {inside.AvgCells} | {inside.AvgMs:F3} / {inside.MaxMs:F3} | {outside.AvgCells} | " +
-                              $"{outside.AvgMs:F3} / {outside.MaxMs:F3} | {perCell:F3} | {(allCells > 0 ? (double)(inside.Pushes + outside.Pushes) / allCells : 0):F1} | {sampleMs:F4} | {(managed ? "managed" : "Burst")} |");
+                              $"{outside.AvgMs:F3} / {outside.MaxMs:F3} | {perCell:F3} | {(allCells > 0 ? (double)(inside.Pushes + outside.Pushes) / allCells : 0):F1} | {sampleMs:F4} | {firstMs:F4} | {(managed ? "managed" : "Burst")} |");
             World.ClearEvents();
             Assert.That(inside.Count, Is.GreaterThan(0));
         }

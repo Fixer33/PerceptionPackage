@@ -49,6 +49,10 @@ namespace Fixer33.Perception.Hearing
         /// <summary>Profile cap on the path length, metres.</summary>
         public float MaxPathLength { get; internal set; }
 
+        /// <summary>Bricks the fill reached (inclusive, brick coordinates); empty when nothing was reached.</summary>
+        internal int3 ReachedMin = int.MaxValue;
+        internal int3 ReachedMax = int.MinValue;
+
         internal NoiseField Field;
         internal NativeList<NoiseExit> Exits;
         internal JobHandle Handle;
@@ -90,6 +94,8 @@ namespace Fixer33.Perception.Hearing
             SourceCellLinear = Stats[1];
             RanWithoutBurst = Stats[2] != 0;
             HeapPushes = Stats[3];
+            ReachedMin = new int3(Stats[4], Stats[5], Stats[6]);
+            ReachedMax = new int3(Stats[7], Stats[8], Stats[9]);
             if (Heap.IsCreated)
                 Heap.Dispose();
             if (Targets.IsCreated)

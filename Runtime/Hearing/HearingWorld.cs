@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using System.Diagnostics;
 using Unity.Collections;
+using Unity.Collections.LowLevel.Unsafe;
 using Unity.Jobs;
 using Unity.Mathematics;
 using UnityEngine;
@@ -49,6 +50,16 @@ namespace Fixer33.Perception.Hearing
         private NativeArray<int> _brickMap;
         private NativeArray<byte> _cells;
         private MoveTable _moves;
+        private NativeList<NoiseSampler.EventView> _eventViews;
+        private NativeArray<NoiseSampler.Hit> _hits;
+        private bool _viewsDirty;
+        private readonly HashSet<int> _activeIds = new();
+
+        /// <summary>Goes up whenever a noise event starts or ends (listeners prune their caches only then).</summary>
+        public int EventsVersion { get; private set; }
+
+        /// <summary>True while the event with this id is active.</summary>
+        public bool IsActive(int eventId) => _activeIds.Contains(eventId);
 
         /// <summary>Tests only: scheduled fills wait for this handle (holds a fill back deterministically).</summary>
         internal JobHandle FillDependency;
@@ -204,7 +215,7 @@ namespace Fixer33.Perception.Hearing
             {
                 Field = new NoiseField(_brickMap.Length, 16, Allocator.Persistent),
                 Heap = new NativeList<NoiseFillJob.HeapNode>(1024, Allocator.Persistent),
-                Stats = new NativeArray<int>(4, Allocator.Persistent),
+                Stats = new NativeArray<int>(10, Allocator.Persistent),
                 Targets = targets,
                 TargetLimits = targetLimits,
                 StartCell = _view.WorldToCell(position),
@@ -245,7 +256,11 @@ namespace Fixer33.Perception.Hearing
             }
 
             _events.Add(noise);
+            _activeIds.Add(noise.Id);
+            EventsVersion++;
             _lastEvent = noise;
+            if (noise.IsComplete)
+                _viewsDirty = true;
             return noise;
         }
 
@@ -256,10 +271,16 @@ namespace Fixer33.Perception.Hearing
             {
                 NoiseEvent noise = _events[i];
                 // A fill still running is kept (even past its end time) until its job is done: disposing it would wait for it.
-                if (noise.TryComplete() && now > noise.EndTime)
+                bool wasComplete = noise.IsComplete;
+                if (noise.TryComplete() && !wasComplete)
+                    _viewsDirty = true;
+                if (noise.IsComplete && now > noise.EndTime)
                 {
+                    _viewsDirty = true;
                     noise.Dispose();
                     _events.RemoveAt(i);
+                    _activeIds.Remove(noise.Id);
+                    EventsVersion++;
                     if (_lastEvent == noise)
                         _lastEvent = null;
                 }
@@ -270,43 +291,52 @@ namespace Fixer33.Perception.Hearing
         /// Every active noise heard at <paramref name="earPosition"/> above <paramref name="thresholdDb"/>.
         /// <paramref name="perceivedCache"/> (optional, per listener) keeps the perceived position of each event once computed.
         /// </summary>
-        public void Sample(Vector3 earPosition, float thresholdDb, List<HeardNoise> results, Dictionary<int, (Vector3 position, bool plain)> perceivedCache = null)
+        public unsafe void Sample(Vector3 earPosition, float thresholdDb, List<HeardNoise> results, Dictionary<int, (Vector3 position, bool plain)> perceivedCache = null)
         {
             results.Clear();
-            if (!IsReady)
+            if (!IsReady || _events.Count == 0)
                 return;
 
-            int3 ear = _view.WorldToCell(earPosition);
-            bool earOutdoors = _view.IsOutside(ear);
+            // Collect fills that finished since the last sample (never waits for a running one).
+            int complete = 0;
             for (int i = 0; i < _events.Count; i++)
             {
                 NoiseEvent noise = _events[i];
-                if (!noise.TryComplete())
-                    continue; // still filling on a worker: heard from the next sample after it is done
+                if (noise.IsComplete || noise.TryComplete())
+                    complete++;
+            }
 
-                FieldCell cell;
+            if (_viewsDirty || !_eventViews.IsCreated || complete != _eventViews.Length)
+                RebuildEventViews();
+            if (_eventViews.Length == 0)
+                return;
+
+            int3 ear = _view.WorldToCell(earPosition);
+            var query = new NoiseSampler.Query
+            {
+                Ear = earPosition,
+                EarCell = ear,
+                EarOutdoors = _view.IsOutside(ear) ? 1 : 0,
+                Threshold = thresholdDb,
+                CellDims = _view.CellDims,
+                BrickDims = _view.BrickDims,
+                Origin = _view.Origin,
+                CellSize = _view.CellSize,
+            };
+
+            int count = NoiseSampler.Sample((NoiseSampler.EventView*)_eventViews.GetUnsafeReadOnlyPtr(), _eventViews.Length, &query,
+                (NoiseSampler.Hit*)_hits.GetUnsafePtr());
+
+            for (int h = 0; h < count; h++)
+            {
+                NoiseSampler.Hit hit = _hits[h];
+                NoiseEvent noise = _events[_eventViews[hit.View].ListIndex];
+                float level = noise.SourceDb - hit.Attenuation;
+
                 (Vector3 position, bool plain) perceived;
-                if (earOutdoors)
+                if (query.EarOutdoors != 0)
                 {
-                    if (!HearOutdoors(noise, earPosition, out cell, out perceived))
-                        continue;
-                }
-                else if (!noise.Field.TryGet(_view, ear, out cell))
-                {
-                    continue;
-                }
-                else
-                {
-                    perceived = default;
-                }
-
-                float level = noise.SourceDb - cell.Attenuation;
-                if (level <= thresholdDb)
-                    continue;
-
-                if (earOutdoors)
-                {
-                    // already set by HearOutdoors
+                    perceived = (hit.Perceived, hit.Plain != 0);
                 }
                 else if (perceivedCache == null || !perceivedCache.TryGetValue(noise.Id, out perceived))
                 {
@@ -326,107 +356,65 @@ namespace Fixer33.Perception.Hearing
                     Salience = noise.Salience,
                     PerceivedPosition = perceived.position,
                     ExactPosition = noise.Position,
-                    PathLength = cell.PathLength,
-                    MaterialLoss = cell.MaterialLoss,
+                    PathLength = hit.Path,
+                    MaterialLoss = hit.Material,
                     StraightLineDb = noise.SourceDb - 20f * Mathf.Log10(Mathf.Max(1f, straight)),
                     SourceInPlainLine = perceived.plain,
                 });
             }
         }
 
-        /// <summary>
-        /// An ear outside every volume: an outdoor source is heard in a straight line; an indoor one through its best exit (where its sound
-        /// left the volumes), heard from that exit.
-        /// </summary>
-        private bool HearOutdoors(NoiseEvent noise, Vector3 earPosition, out FieldCell cell, out (Vector3 position, bool plain) perceived)
+        /// <summary>Pointers to the containers of every finished event, for <see cref="NoiseSampler"/>.</summary>
+        private unsafe void RebuildEventViews()
         {
-            cell = FieldCell.Unreached;
-            perceived = (noise.Position, true);
-            if (noise.OutdoorSource)
+            _viewsDirty = false;
+            if (!_eventViews.IsCreated)
+                _eventViews = new NativeList<NoiseSampler.EventView>(64, Allocator.Persistent);
+            _eventViews.Clear();
+            for (int i = 0; i < _events.Count; i++)
             {
-                float distance = Vector3.Distance(earPosition, noise.Position);
-                if (distance > noise.MaxPathLength)
-                    return false;
-                cell = new FieldCell { Key = Mathf.Max(1f, distance), PathLength = distance, MaterialLoss = 0f, Parent = -1 };
-                return true;
-            }
-
-            if (!noise.Exits.IsCreated || noise.Exits.Length == 0)
-                return false;
-
-            float3 ear = ((float3)(Vector3)earPosition - _view.Origin) / _view.CellSize;
-            float best = float.MaxValue;
-            int bestIndex = -1;
-            float bestDistance = 0f;
-            for (int i = 0; i < noise.Exits.Length; i++)
-            {
-                NoiseExit exit = noise.Exits[i];
-                float3 v = ear - exit.Point;
-                if (math.dot(exit.Normal, v) <= 0f)
-                    continue; // the ear is behind this exit
-                float distance = math.length(v) * _view.CellSize;
-                if (exit.Path + distance > noise.MaxPathLength)
+                NoiseEvent noise = _events[i];
+                if (!noise.IsComplete)
                     continue;
-                float key = math.max(1f, exit.Path + distance) * exit.Factor;
-                if (key < best)
+
+                _eventViews.Add(new NoiseSampler.EventView
                 {
-                    best = key;
-                    bestIndex = i;
-                    bestDistance = distance;
-                }
+                    Position = noise.Position,
+                    SourceDb = noise.SourceDb,
+                    MaxPath = noise.MaxPathLength,
+                    Outdoor = noise.OutdoorSource ? 1 : 0,
+                    ReachedMin = noise.ReachedMin,
+                    ReachedMax = noise.ReachedMax,
+                    BrickSlots = (int*)noise.Field.BrickSlots.GetUnsafeReadOnlyPtr(),
+                    Cells = (FieldCell*)noise.Field.Cells.GetUnsafeReadOnlyPtr(),
+                    Exits = noise.Exits.IsCreated ? (NoiseExit*)noise.Exits.GetUnsafeReadOnlyPtr() : null,
+                    ExitCount = noise.Exits.IsCreated ? noise.Exits.Length : 0,
+                    ListIndex = i,
+                });
             }
 
-            if (bestIndex < 0)
-                return false;
-
-            NoiseExit chosen = noise.Exits[bestIndex];
-            cell = new FieldCell { Key = best, PathLength = chosen.Path + bestDistance, MaterialLoss = chosen.MaterialLoss, Parent = -1 };
-            perceived = (_view.Origin + chosen.Point * _view.CellSize, false);
-            return true;
+            if (!_hits.IsCreated || _hits.Length < _eventViews.Length)
+            {
+                if (_hits.IsCreated)
+                    _hits.Dispose();
+                _hits = new NativeArray<NoiseSampler.Hit>(math.max(64, _eventViews.Length * 2), Allocator.Persistent);
+            }
         }
 
         /// <summary>
         /// Walks the sound path back from the ear toward the source and returns the farthest point the ear has a clear line to:
         /// the source itself when it is in plain line, otherwise the opening the sound came through.
         /// </summary>
-        private (Vector3 position, bool plain) FindPerceivedPosition(NoiseEvent noise, int3 ear)
+        private unsafe (Vector3 position, bool plain) FindPerceivedPosition(NoiseEvent noise, int3 ear)
         {
-            if (!noise.Field.TryGet(_view, ear, out FieldCell cell))
-                return (noise.Position, false);
-
             int openUnits = Mathf.FloorToInt(_openCellLossDb / Mathf.Max(0.01f, _view.DbPerUnit));
-            int3 best = ear;
-            int misses = 0;
-            int parent = cell.Parent;
-            for (int step = 0; step < 4096 && parent >= 0; step++)
-            {
-                int3 candidate = _view.CellFromLinear(parent);
-                if (_view.IsOpenLine(ear, candidate, openUnits))
-                {
-                    best = candidate;
-                    misses = 0;
-                }
-                else if (++misses > 3)
-                {
-                    break;
-                }
-
-                if (!noise.Field.TryGet(_view, candidate, out FieldCell next))
-                    break;
-                if (next.Parent == FieldCell.FromOutdoors)
-                    break; // came in from the open air here: the opening is what the ear hears
-                if (next.Parent < 0)
-                {
-                    // Reached the source cell.
-                    if (misses == 0 && math.all(best == candidate))
-                        return (noise.Position, true);
-                    break;
-                }
-
-                parent = next.Parent;
-            }
-
-            return (_view.CellCenter(best), false);
+            HearingGridView view = _view;
+            NoiseField field = noise.Field;
+            float3 position;
+            int result = NoiseSampler.Perceive(&view, &field, &ear, openUnits, &position);
+            if (result != 0)
+                return (noise.Position, result > 0);
+            return (position, false);
         }
 
         /// <summary>Waits for every running fill. Blocks the main thread: for tests, tools and loading screens only.</summary>
@@ -434,6 +422,7 @@ namespace Fixer33.Perception.Hearing
         {
             foreach (NoiseEvent noise in _events)
                 noise.Complete();
+            _viewsDirty = true;
         }
 
         public void ClearEvents()
@@ -441,7 +430,10 @@ namespace Fixer33.Perception.Hearing
             foreach (NoiseEvent noise in _events)
                 noise.Dispose();
             _events.Clear();
+            _activeIds.Clear();
+            EventsVersion++;
             _lastEvent = null;
+            _viewsDirty = true;
         }
 
         private void DisposeGrid()
@@ -452,6 +444,11 @@ namespace Fixer33.Perception.Hearing
                 _cells.Dispose();
             _moves.Dispose();
             _moves = default;
+            if (_eventViews.IsCreated)
+                _eventViews.Dispose();
+            if (_hits.IsCreated)
+                _hits.Dispose();
+            _viewsDirty = true;
             _boundary.Dispose();
             _boundary = default;
             if (_noTargets.IsCreated)

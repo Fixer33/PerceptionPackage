@@ -24,7 +24,7 @@ namespace Fixer33.Perception.Hearing
         public NoiseField Field;
         public NativeList<HeapNode> Heap;
 
-        /// <summary>[0] cells settled, [1] the start cell actually used (linear, -1 = no passable cell near the source), [2] 1 when it ran without Burst, [3] heap pushes.</summary>
+        /// <summary>[0] cells settled, [1] the start cell actually used (linear, -1 = no passable cell near the source), [2] 1 when it ran without Burst, [3] queue pushes, [4-9] min and max reached brick.</summary>
         public NativeArray<int> Stats;
 
         /// <summary>
@@ -178,6 +178,27 @@ namespace Fixer33.Perception.Hearing
             _rawExits.Dispose();
             Stats[0] = _settled;
             Stats[3] = _pushes;
+
+            // Box of the reached bricks, so samples far from the field skip it.
+            int3 min = int.MaxValue;
+            int3 max = int.MinValue;
+            int plane = Grid.BrickDims.x * Grid.BrickDims.y;
+            for (int i = 0; i < Field.UsedBricks.Length; i++)
+            {
+                int brick = Field.UsedBricks[i];
+                int bz = brick / plane;
+                int rest = brick - bz * plane;
+                int by = rest / Grid.BrickDims.x;
+                int3 b = new int3(rest - by * Grid.BrickDims.x, by, bz);
+                min = math.min(min, b);
+                max = math.max(max, b);
+            }
+
+            if (Stats.Length >= 10)
+            {
+                Stats[4] = min.x; Stats[5] = min.y; Stats[6] = min.z;
+                Stats[7] = max.x; Stats[8] = max.y; Stats[9] = max.z;
+            }
         }
 
         /// <summary>Dijkstra until the queue is empty (or every target listener is reached).</summary>
