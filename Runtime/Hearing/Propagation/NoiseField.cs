@@ -19,8 +19,13 @@ namespace Fixer33.Perception.Hearing
         /// <summary>dB lost to materials on the path.</summary>
         public float MaterialLoss;
 
-        /// <summary>Linear index of the previous cell on the path (toward the source); -1 at the source.</summary>
+        /// <summary>
+        /// Linear index of the previous cell on the path (toward the source); -1 at the source, <see cref="FromOutdoors"/> where the sound
+        /// came in from the open air (a straight line from the source or from where it left a volume).
+        /// </summary>
         public int Parent;
+
+        public const int FromOutdoors = -2;
 
         public bool Reached => Key < float.MaxValue;
 

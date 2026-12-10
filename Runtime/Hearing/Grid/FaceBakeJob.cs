@@ -151,7 +151,7 @@ namespace Fixer33.Perception.Hearing
                         sum += Fraction[Index(cell * n + new int3(x, y, z))];
                 }
 
-                byte fill = (byte)math.clamp((int)math.round(sum / (n * n * n) * 255f), 0, 255);
+                byte fill = (byte)math.clamp((int)math.round(sum / (n * n * n) * 254f), 0, 254); // 255 = outside
                 Cells[cellIndex + HearingGridData.FillByte] = fill;
                 anyByte |= fill != 0;
             }

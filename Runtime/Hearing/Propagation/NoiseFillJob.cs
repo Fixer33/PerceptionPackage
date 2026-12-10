@@ -1,5 +1,6 @@
 using Unity.Burst;
 using Unity.Collections;
+using Unity.Collections.LowLevel.Unsafe;
 using Unity.Jobs;
 using Unity.Mathematics;
 
@@ -36,6 +37,21 @@ namespace Fixer33.Perception.Hearing
 
         [ReadOnly] public NativeArray<float> TargetMaxAttenuation;
 
+        /// <summary>Boundary cells of the volumes (see <see cref="VolumeBoundary"/>); empty = no outdoor handover.</summary>
+        [ReadOnly] public NativeArray<BoundaryCell> Boundary;
+
+        [ReadOnly] public NativeArray<int2> BoundaryRanges;
+        [ReadOnly] public NativeHashMap<int, int> BoundaryIndex;
+
+        /// <summary>The source in cell units (grid-local; a cell's centre is cell + 0.5).</summary>
+        public float3 SourcePoint;
+
+        /// <summary>The source is outside every volume: sound reaches the volumes in a straight line and enters at their boundary cells.</summary>
+        public bool OutdoorSource;
+
+        /// <summary>Output: where the sound leaves the volumes for the open air (indoor sources only), neighbouring exits merged.</summary>
+        public NativeList<NoiseExit> Exits;
+
         public struct HeapNode
         {
             public float Key;
@@ -43,50 +59,111 @@ namespace Fixer33.Perception.Hearing
         }
 
         private int _pushes;
+        private int _settled;
+        private bool _stopped;
+        private float _maxKey;
+        [NativeDisableContainerSafetyRestriction] private NativeArray<float> _steps;
+        [NativeDisableContainerSafetyRestriction] private NativeArray<float> _factors;
+        [NativeDisableContainerSafetyRestriction] private NativeArray<bool> _targetDone;
+        [NativeDisableContainerSafetyRestriction] private NativeArray<float> _targetMaxKey;
+        private int _targetsLeft;
+        [NativeDisableContainerSafetyRestriction] private NativeArray<int> _slots;
+        [NativeDisableContainerSafetyRestriction] private NativeArray<byte> _faces;
+        [NativeDisableContainerSafetyRestriction] private NativeList<NoiseExit> _rawExits;
 
         public void Execute()
         {
             Field.Clear();
             Heap.Clear();
+            if (Exits.IsCreated)
+                Exits.Clear();
             Stats[0] = 0;
             Stats[1] = -1;
             int managed = 0;
             MarkManaged(ref managed);
             Stats[2] = managed;
             _pushes = 0;
+            _settled = 0;
+            _stopped = false;
+            _maxKey = math.pow(10f, MaxAttenuation / 20f);
 
-            if (!FindStart(StartCell, out int3 start))
-                return;
-
-            Stats[1] = Grid.CellLinear(start);
-            Write(start, new FieldCell { Key = 1f, PathLength = 0f, MaterialLoss = 0f, Parent = -1 });
-            Push(1f, start);
-
-            int settled = 0;
-            float cellSize = Grid.CellSize;
-            float dbPerUnit = Grid.DbPerUnit;
-            float maxKey = math.pow(10f, MaxAttenuation / 20f);
-
-            var steps = new NativeArray<float>(4, Allocator.Temp);
-            steps[1] = 1f;
-            steps[2] = 1.41421356f;
-            steps[3] = 1.73205081f;
+            _steps = new NativeArray<float>(4, Allocator.Temp);
+            _steps[1] = 1f;
+            _steps[2] = 1.41421356f;
+            _steps[3] = 1.73205081f;
 
             // Key factor per face loss byte: 10^(dB / 20), so keys multiply instead of adding logarithms.
-            var factors = new NativeArray<float>(256, Allocator.Temp, NativeArrayOptions.UninitializedMemory);
+            _factors = new NativeArray<float>(256, Allocator.Temp, NativeArrayOptions.UninitializedMemory);
             for (int units = 0; units < 256; units++)
-                factors[units] = math.pow(10f, units * dbPerUnit / 20f);
+                _factors[units] = math.pow(10f, units * Grid.DbPerUnit / 20f);
 
             int targetCount = TargetCells.IsCreated ? TargetCells.Length : 0;
-            int targetsLeft = targetCount;
-            var targetDone = new NativeArray<bool>(math.max(1, targetCount), Allocator.Temp);
-            var targetMaxKey = new NativeArray<float>(math.max(1, targetCount), Allocator.Temp);
+            _targetsLeft = targetCount;
+            _targetDone = new NativeArray<bool>(math.max(1, targetCount), Allocator.Temp);
+            _targetMaxKey = new NativeArray<float>(math.max(1, targetCount), Allocator.Temp);
             for (int t = 0; t < targetCount; t++)
-                targetMaxKey[t] = math.pow(10f, TargetMaxAttenuation[t] / 20f);
+                _targetMaxKey[t] = math.pow(10f, TargetMaxAttenuation[t] / 20f);
 
             // The 3x3x3 neighbourhood: brick slots of the 27 cells, and the faces between them (index axis * 27 + cell index).
-            var slots = new NativeArray<int>(27, Allocator.Temp, NativeArrayOptions.UninitializedMemory);
-            var faces = new NativeArray<byte>(81, Allocator.Temp, NativeArrayOptions.UninitializedMemory);
+            _slots = new NativeArray<int>(27, Allocator.Temp, NativeArrayOptions.UninitializedMemory);
+            _faces = new NativeArray<byte>(81, Allocator.Temp, NativeArrayOptions.UninitializedMemory);
+            _rawExits = new NativeList<NoiseExit>(64, Allocator.Temp);
+            bool handover = Boundary.IsCreated && Boundary.Length > 0;
+
+            if (OutdoorSource)
+            {
+                // Straight line from the source to every boundary cell facing it, then on through the grid.
+                if (handover)
+                {
+                    var source = new NativeList<NoiseExit>(1, Allocator.Temp);
+                    source.Add(new NoiseExit { Point = SourcePoint, Normal = float3.zero, Path = 0f, Factor = 1f, MaterialLoss = 0f });
+                    EnterFromOutdoors(source);
+                    source.Dispose();
+                    Run();
+                }
+            }
+            else if (FindStart(StartCell, out int3 start))
+            {
+                Stats[1] = Grid.CellLinear(start);
+                Write(start, new FieldCell { Key = 1f, PathLength = 0f, MaterialLoss = 0f, Parent = -1 });
+                Push(1f, start);
+                Run();
+
+                if (handover)
+                {
+                    // Out through the exits, across the open air in a straight line, and into every volume facing them (this one too).
+                    if (!_stopped && _rawExits.Length > 0)
+                    {
+                        var relay = new NativeList<NoiseExit>(_rawExits.Length, Allocator.Temp);
+                        MergeExits(_rawExits, relay);
+                        EnterFromOutdoors(relay);
+                        relay.Dispose();
+                        Run();
+                    }
+
+                    if (Exits.IsCreated)
+                        MergeExits(_rawExits, Exits);
+                }
+            }
+
+            _slots.Dispose();
+            _faces.Dispose();
+            _factors.Dispose();
+            _steps.Dispose();
+            _targetMaxKey.Dispose();
+            _targetDone.Dispose();
+            _rawExits.Dispose();
+            Stats[0] = _settled;
+            Stats[3] = _pushes;
+        }
+
+        /// <summary>Dijkstra until the heap is empty (or every target listener is reached).</summary>
+        private void Run()
+        {
+            float cellSize = Grid.CellSize;
+            float dbPerUnit = Grid.DbPerUnit;
+            int targetCount = TargetCells.IsCreated ? TargetCells.Length : 0;
+            bool handover = Boundary.IsCreated && Boundary.Length > 0;
 
             while (Heap.Length > 0)
             {
@@ -96,39 +173,62 @@ namespace Fixer33.Perception.Hearing
                 if (node.Key > current.Key)
                     continue; // stale entry, a cheaper path was found later
 
-                settled++;
+                _settled++;
                 int cellLinear = Grid.CellLinear(cell);
                 float currentFactor = current.Key / math.max(1f, current.PathLength); // 10^(face dB / 20) so far
+
+                // A cell the sound just came in through from the open air is not an exit: the straight line it came along covers that.
+                if (handover && current.Parent != FieldCell.FromOutdoors && BoundaryRanges[Grid.BrickLinear(cell)].y > 0 &&
+                    BoundaryIndex.TryGetValue(cellLinear, out int boundary))
+                {
+                    // Leaves through the cheapest outside face of the cell (the wall, window or doorway at the volume edge).
+                    float exitFactor = Boundary[boundary].MinFactor;
+                    if (exitFactor < float.PositiveInfinity)
+                    {
+                        _rawExits.Add(new NoiseExit
+                        {
+                            Point = (float3)cell + 0.5f,
+                            Normal = Boundary[boundary].Normal,
+                            Path = current.PathLength,
+                            Factor = currentFactor * exitFactor,
+                            MaterialLoss = current.MaterialLoss + 20f * math.log10(exitFactor),
+                        });
+                    }
+                }
 
                 if (targetCount > 0)
                 {
                     bool useful = false;
                     for (int t = 0; t < targetCount; t++)
                     {
-                        if (targetDone[t])
+                        if (_targetDone[t])
                             continue;
 
                         int3 target = TargetCells[t];
                         if (math.all(target == cell))
                         {
-                            targetDone[t] = true;
-                            targetsLeft--;
+                            _targetDone[t] = true;
+                            _targetsLeft--;
                             continue;
                         }
 
                         // The best this listener could get through this cell: no more loss, straight line from here.
                         float rest = math.length((float3)(target - cell)) * cellSize;
-                        if (math.max(1f, current.PathLength + rest) * currentFactor <= targetMaxKey[t])
+                        if (math.max(1f, current.PathLength + rest) * currentFactor <= _targetMaxKey[t])
                             useful = true;
                     }
 
-                    if (targetsLeft == 0)
+                    if (_targetsLeft == 0)
+                    {
+                        _stopped = true;
                         break; // every listener that could hear it has its final value
+                    }
+
                     if (!useful)
                         continue; // no listener can hear the noise through this cell
                 }
 
-                bool allOpen = ReadNeighbourhood(cell, slots, faces);
+                bool allOpen = ReadNeighbourhood(cell, _slots, _faces);
 
                 for (int i = 0; i < 27; i++)
                 {
@@ -140,17 +240,17 @@ namespace Fixer33.Perception.Hearing
                     int loss = 0;
                     if (!allOpen)
                     {
-                        loss = MoveLoss(faces, d);
+                        loss = MoveLoss(_faces, d);
                         if (loss == HearingGridData.Blocking || (kind > 1 && loss != 0))
                             continue;
                     }
 
-                    float path = current.PathLength + steps[kind] * cellSize;
+                    float path = current.PathLength + _steps[kind] * cellSize;
                     if (path > MaxPathLength)
                         continue;
 
-                    float key = math.max(1f, path) * currentFactor * factors[loss];
-                    if (key > maxKey)
+                    float key = math.max(1f, path) * currentFactor * _factors[loss];
+                    if (key > _maxKey)
                         continue;
 
                     int3 next = cell + d;
@@ -166,15 +266,139 @@ namespace Fixer33.Perception.Hearing
                     Push(key, next);
                 }
             }
+        }
 
-            slots.Dispose();
-            faces.Dispose();
-            factors.Dispose();
-            steps.Dispose();
-            targetMaxKey.Dispose();
-            targetDone.Dispose();
-            Stats[0] = settled;
-            Stats[3] = _pushes;
+        /// <summary>
+        /// Seeds every boundary cell that faces one of <paramref name="sources"/> (exits, or the outdoor source) with the straight-line
+        /// path from it, when that beats what the cell has. An exit only sends sound out of its own side (its normal), and a boundary
+        /// cell only takes sound arriving from its outside. Bricks out of reach are skipped as a whole.
+        /// </summary>
+        private void EnterFromOutdoors(NativeList<NoiseExit> sources)
+        {
+            float cellSize = Grid.CellSize;
+            var reach = new NativeArray<float>(sources.Length, Allocator.Temp, NativeArrayOptions.UninitializedMemory);
+            for (int i = 0; i < sources.Length; i++)
+            {
+                NoiseExit e = sources[i];
+                float metres = math.min(_maxKey / e.Factor, MaxPathLength) - e.Path;
+                reach[i] = metres / cellSize;
+            }
+
+            var candidates = new NativeList<int>(sources.Length, Allocator.Temp);
+            for (int brick = 0; brick < BoundaryRanges.Length; brick++)
+            {
+                int2 range = BoundaryRanges[brick];
+                if (range.y == 0)
+                    continue;
+
+                int plane = Grid.BrickDims.x * Grid.BrickDims.y;
+                int bz = brick / plane;
+                int rest = brick - bz * plane;
+                int by = rest / Grid.BrickDims.x;
+                float3 min = new float3(rest - by * Grid.BrickDims.x, by, bz) * HearingGridData.BrickSize;
+                float3 max = min + HearingGridData.BrickSize;
+
+                candidates.Clear();
+                for (int i = 0; i < sources.Length; i++)
+                {
+                    if (reach[i] <= 0f)
+                        continue;
+                    float3 p = sources[i].Point;
+                    float3 gap = math.max(min - p, math.max(0f, p - max));
+                    if (math.lengthsq(gap) <= reach[i] * reach[i])
+                        candidates.Add(i);
+                }
+
+                if (candidates.Length == 0)
+                    continue;
+
+                for (int k = range.x; k < range.x + range.y; k++)
+                {
+                    BoundaryCell b = Boundary[k];
+                    float3 point = (float3)b.Cell + 0.5f;
+                    float bestKey = _maxKey;
+                    int bestSource = -1;
+                    float bestDistance = 0f;
+                    float bestEntry = 1f;
+                    for (int c = 0; c < candidates.Length; c++)
+                    {
+                        int i = candidates[c];
+                        NoiseExit e = sources[i];
+                        float3 v = point - e.Point;
+                        if (math.dot(b.Normal, v) >= 0f)
+                            continue; // arrives from inside the volume
+                        if (math.any(e.Normal != 0f) && math.dot(e.Normal, v) <= 0f)
+                            continue; // behind the exit
+                        float d = math.length(v);
+                        if (d > reach[i])
+                            continue;
+                        float entry = b.FactorAlong(v, true); // the outside face it comes in through
+                        if (entry == float.PositiveInfinity)
+                            continue;
+                        float key = math.max(1f, e.Path + d * cellSize) * e.Factor * entry;
+                        if (key < bestKey)
+                        {
+                            bestKey = key;
+                            bestSource = i;
+                            bestDistance = d;
+                            bestEntry = entry;
+                        }
+                    }
+
+                    if (bestSource < 0)
+                        continue;
+
+                    int fieldIndex = FieldIndex(b.Cell);
+                    if (fieldIndex >= 0 && bestKey >= Field.Cells[fieldIndex].Key)
+                        continue;
+
+                    NoiseExit from = sources[bestSource];
+                    var value = new FieldCell
+                    {
+                        Key = bestKey,
+                        PathLength = from.Path + bestDistance * cellSize,
+                        MaterialLoss = from.MaterialLoss + 20f * math.log10(bestEntry),
+                        Parent = FieldCell.FromOutdoors,
+                    };
+                    if (fieldIndex >= 0)
+                        Field.Cells[fieldIndex] = value;
+                    else
+                        Write(b.Cell, value);
+                    Push(bestKey, b.Cell);
+                }
+            }
+
+            candidates.Dispose();
+            reach.Dispose();
+        }
+
+        /// <summary>Keeps the best exit per 4x4x4-cell block and outward direction, so relays and outdoor samples stay cheap.</summary>
+        private static void MergeExits(NativeList<NoiseExit> raw, NativeList<NoiseExit> merged)
+        {
+            merged.Clear();
+            var buckets = new NativeHashMap<long, int>(raw.Length, Allocator.Temp);
+            for (int i = 0; i < raw.Length; i++)
+            {
+                NoiseExit e = raw[i];
+                int3 block = (int3)math.floor(e.Point) >> 2;
+                int3 dir = (int3)math.round(e.Normal);
+                long bucket = ((long)(block.x & 0xFFFF) << 32) | ((long)(block.y & 0xFFFF) << 16) | (long)(block.z & 0xFFFF);
+                bucket |= (long)((dir.x + 1) + (dir.y + 1) * 3 + (dir.z + 1) * 9) << 48;
+                float key = math.max(1f, e.Path) * e.Factor;
+                if (buckets.TryGetValue(bucket, out int index))
+                {
+                    NoiseExit old = merged[index];
+                    if (key < math.max(1f, old.Path) * old.Factor)
+                        merged[index] = e;
+                }
+                else
+                {
+                    buckets.Add(bucket, merged.Length);
+                    merged.Add(e);
+                }
+            }
+
+            buckets.Dispose();
         }
 
         /// <summary>Fills the neighbourhood tables; true when all 27 cells are in air bricks (every move is free).</summary>
@@ -262,7 +486,9 @@ namespace Fixer33.Perception.Hearing
         private bool FindStart(int3 cell, out int3 start)
         {
             start = cell;
-            if (!Grid.IsOutside(cell) && Grid.Fill(cell) < 128)
+            if (Grid.IsOutside(cell))
+                return false; // outdoor sources are handed over by the caller
+            if (Grid.Fill(cell) < 128)
                 return true;
 
             int best = int.MaxValue;

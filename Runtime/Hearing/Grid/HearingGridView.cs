@@ -50,7 +50,14 @@ namespace Fixer33.Perception.Hearing
         /// <summary>Brick slot of a cell: <see cref="HearingGridData.BrickOutside"/> outside the grid or every volume, air, or the slot.</summary>
         public int Slot(int3 cell) => InBounds(cell) ? BrickMap[BrickLinear(cell)] : HearingGridData.BrickOutside;
 
-        public bool IsOutside(int3 cell) => Slot(cell) == HearingGridData.BrickOutside;
+        /// <summary>Outside every volume: outside bricks, and the cells of partly covered bricks marked with <see cref="HearingGridData.OutsideFill"/>.</summary>
+        public bool IsOutside(int3 cell)
+        {
+            int slot = Slot(cell);
+            if (slot == HearingGridData.BrickOutside)
+                return true;
+            return slot >= 0 && Cells[(slot * HearingGridData.BrickCells + LocalIndex(cell)) * HearingGridData.CellStride + HearingGridData.FillByte] == HearingGridData.OutsideFill;
+        }
 
         /// <summary>Byte <paramref name="index"/> of a cell (0-2 faces, 3 fill): 255 outside, 0 in air bricks.</summary>
         public byte Read(int3 cell, int index)
@@ -63,7 +70,7 @@ namespace Fixer33.Perception.Hearing
             return Cells[(slot * HearingGridData.BrickCells + LocalIndex(cell)) * HearingGridData.CellStride + index];
         }
 
-        /// <summary>How full a cell is, 0-255 (255 outside).</summary>
+        /// <summary>How full a cell is, 0-254 (255 outside).</summary>
         public byte Fill(int3 cell) => Read(cell, HearingGridData.FillByte);
 
         /// <summary>Loss byte of the face between <paramref name="lower"/> and its + neighbour along <paramref name="axis"/>; 255 if either is outside.</summary>

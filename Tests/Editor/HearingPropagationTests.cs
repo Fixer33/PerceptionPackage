@@ -130,9 +130,15 @@ namespace Fixer33.Perception.Tests
         {
             // A gunshot fill takes 30-200 ms of worker time. Emitting it and sampling in the same frame must not wait for it:
             // the sample skips the running fill, and the noise is heard once the job is done.
-            World.Mode = HearingWorld.FillMode.Scheduled;
             World.StopAtListeners = false;
+            World.Mode = HearingWorld.FillMode.Scheduled;
             var results = new List<HeardNoise>();
+
+            // Warm up: the first scheduled emit and sample of a domain pay one-time JIT / Burst setup (about 1.5 ms each in the Editor).
+            World.Emit(P("A") + Feet, 55f, 40f, 1f);
+            World.Sample(P("E") + Ear, Threshold, results);
+            World.CompleteAllFills();
+            World.ClearEvents();
 
             var timer = Stopwatch.StartNew();
             NoiseEvent noise = World.Emit(P("B") + Feet, 120f, 60f, 1f);
@@ -142,7 +148,7 @@ namespace Fixer33.Perception.Tests
             Assert.That(noise, Is.Not.Null);
             Assert.That(noise.IsComplete, Is.False, "the sample waited for the fill");
             Assert.That(results, Is.Empty, "a fill still running must not be heard yet");
-            Assert.That(mainThreadMs, Is.LessThan(2.0), "emit + sample on the main thread");
+            Assert.That(mainThreadMs, Is.LessThan(1.0), "emit + sample on the main thread (about 0.1 ms measured)");
 
             World.CompleteAllFills();
             World.Sample(P("E") + Ear, Threshold, results);

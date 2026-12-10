@@ -29,6 +29,12 @@ namespace Fixer33.Perception.Hearing
         public const byte Blocking = 255;
         public const byte MaxLoss = 254;
 
+        /// <summary>
+        /// Fill byte of a cell outside every <see cref="PlayableVolume"/> in a brick that is partly inside (its faces are all blocking).
+        /// Real cells store a fill of at most 254. Outdoors is handled by the straight-line handover, not the grid.
+        /// </summary>
+        public const byte OutsideFill = 255;
+
         [Header("Bake settings")]
         [Tooltip("Sound cell edge in metres: what noise spreads through at runtime. Bigger = faster fills. Openings smaller than a cell are " +
                  "kept (as partly open faces), so 0.5-1 m is usually enough.")]
@@ -59,6 +65,8 @@ namespace Fixer33.Perception.Hearing
         [SerializeField] private int _bakedSubdivisions;
         [SerializeField] private int[] _brickMap = System.Array.Empty<int>();
         [SerializeField] private byte[] _cells = System.Array.Empty<byte>();
+        [SerializeField] private int[] _boundaryCells = System.Array.Empty<int>();
+        [SerializeField] private byte[] _boundaryLoss = System.Array.Empty<byte>();
         [SerializeField] private float _bakeSeconds;
         [SerializeField] private int _closedFaces;
         [SerializeField] private int _bakeVersion;
@@ -92,7 +100,7 @@ namespace Fixer33.Perception.Hearing
         /// <summary>Changes on every bake (editor views rebuild when it does).</summary>
         public int BakeVersion => _bakeVersion;
 
-        public long MemoryBytes => (_brickMap?.Length ?? 0) * 4L + (_cells?.Length ?? 0);
+        public long MemoryBytes => (_brickMap?.Length ?? 0) * 4L + (_cells?.Length ?? 0) + (_boundaryCells?.Length ?? 0) * 4L + (_boundaryLoss?.Length ?? 0);
 
         /// <summary>Loss per metre (dB) of a material with suppression <paramref name="suppression"/>; infinity at 1.</summary>
         public float DbPerMetre(float suppression)
@@ -101,6 +109,23 @@ namespace Fixer33.Perception.Hearing
                 return float.PositiveInfinity;
             suppression = Mathf.Clamp01(suppression);
             return _referenceDbPerMetre * suppression / (1f - suppression);
+        }
+
+        /// <summary>
+        /// Linear index of every cell inside a volume with a face to the outside (the hand-over points to the open air), grouped by brick.
+        /// </summary>
+        public int[] BoundaryCells => _boundaryCells;
+
+        /// <summary>
+        /// 6 bytes per <see cref="BoundaryCells"/> entry (-X, +X, -Y, +Y, -Z, +Z): loss of the face to the outside that way (the wall the
+        /// sound crosses to leave or enter the volume), 255 = blocking or not an outside face.
+        /// </summary>
+        public byte[] BoundaryLoss => _boundaryLoss;
+
+        internal void SetBoundary(int[] cells, byte[] loss)
+        {
+            _boundaryCells = cells;
+            _boundaryLoss = loss;
         }
 
         internal void SetBaked(Vector3 origin, Vector3Int brickDims, int[] brickMap, byte[] cells, float bakeSeconds, int closedFaces)
@@ -118,6 +143,7 @@ namespace Fixer33.Perception.Hearing
 
         public void Clear()
         {
+            SetBoundary(System.Array.Empty<int>(), System.Array.Empty<byte>());
             SetBaked(Vector3.zero, Vector3Int.zero, System.Array.Empty<int>(), System.Array.Empty<byte>(), 0f, 0);
             _bakedCellSize = 0f;
         }
@@ -143,13 +169,20 @@ namespace Fixer33.Perception.Hearing
             return _cells[(slot * BrickCells + local) * CellStride + index];
         }
 
+        /// <summary>True for cells outside every volume (whole outside bricks and the outside cells of partly covered bricks).</summary>
+        public bool IsOutsideCell(Vector3Int cell)
+        {
+            int slot = BrickSlot(cell);
+            return slot == BrickOutside || (slot >= 0 && ReadCell(cell, FillByte) == OutsideFill);
+        }
+
         /// <summary>Loss byte of the face between a cell and its neighbour along <paramref name="axis"/> (+1 or -1 side).</summary>
         public byte FaceBetween(Vector3Int cell, int axis, int sign)
         {
             Vector3Int step = Vector3Int.zero;
             step[axis] = 1;
             Vector3Int lower = sign > 0 ? cell : cell - step;
-            if (BrickSlot(lower) == BrickOutside || BrickSlot(lower + step) == BrickOutside)
+            if (IsOutsideCell(lower) || IsOutsideCell(lower + step))
                 return Blocking;
             return ReadCell(lower, axis);
         }

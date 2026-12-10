@@ -269,7 +269,7 @@ namespace Fixer33.Perception.Editor
             db = 0f;
             Vector3Int upper = lower;
             upper[axis] += 1;
-            if (grid.BrickSlot(lower) == HearingGridData.BrickOutside || grid.BrickSlot(upper) == HearingGridData.BrickOutside)
+            if (grid.IsOutsideCell(lower) || grid.IsOutsideCell(upper))
                 return false;
 
             byte face = grid.ReadCell(lower, axis);
@@ -403,11 +403,11 @@ namespace Fixer33.Perception.Editor
         private static string CellInfo(HearingGridData grid, Vector3Int cell)
         {
             int slot = grid.BrickSlot(cell);
-            if (slot == HearingGridData.BrickOutside)
-                return $"Cell {cell}: outside every volume";
+            if (grid.IsOutsideCell(cell))
+                return $"Cell {cell}: outside every volume (open air, straight-line hearing)";
 
             var text = new StringBuilder();
-            text.Append($"Cell {cell} ({grid.BakedCellSize:0.##} m){(slot == HearingGridData.BrickAir ? ", air brick" : "")}, filled {grid.ReadCell(cell, HearingGridData.FillByte) / 2.55f:F0}%\n");
+            text.Append($"Cell {cell} ({grid.BakedCellSize:0.##} m){(slot == HearingGridData.BrickAir ? ", air brick" : "")}, filled {grid.ReadCell(cell, HearingGridData.FillByte) / 2.54f:F0}%\n");
             for (int axis = 0; axis < 3; axis++)
             {
                 text.Append(axis == 0 ? "Faces " : "  ");

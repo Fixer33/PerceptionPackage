@@ -43,7 +43,14 @@ namespace Fixer33.Perception.Hearing
         /// <summary>Heap pushes of the fill (a cell is pushed again each time a cheaper path to it is found).</summary>
         public int HeapPushes { get; private set; }
 
+        /// <summary>The source is outside every volume: outdoor listeners hear it in a straight line.</summary>
+        public bool OutdoorSource { get; internal set; }
+
+        /// <summary>Profile cap on the path length, metres.</summary>
+        public float MaxPathLength { get; internal set; }
+
         internal NoiseField Field;
+        internal NativeList<NoiseExit> Exits;
         internal JobHandle Handle;
         internal NativeList<NoiseFillJob.HeapNode> Heap;
         internal NativeArray<int> Stats;
@@ -96,6 +103,8 @@ namespace Fixer33.Perception.Hearing
         {
             Handle.Complete();
             Field.Dispose();
+            if (Exits.IsCreated)
+                Exits.Dispose();
             if (Heap.IsCreated)
                 Heap.Dispose();
             if (Stats.IsCreated)

@@ -32,14 +32,17 @@ namespace Fixer33.Perception.Tests
             return Grid;
         }
 
-        /// <summary>Total loss of the +X faces along a row of cells through the point (y, z).</summary>
+        /// <summary>Total loss of the +X faces along a row of cells through the point (y, z), inside the volume.</summary>
         private static float RowLossDb(HearingGridData grid, float y, float z)
         {
             Vector3Int start = grid.WorldToCell(new Vector3(0.01f, y, z));
             float total = 0f;
             for (int x = 0; x < grid.CellDims.x - 1; x++)
             {
-                byte face = grid.ReadCell(new Vector3Int(x, start.y, start.z), 0);
+                var cell = new Vector3Int(x, start.y, start.z);
+                if (grid.IsOutsideCell(cell) || grid.IsOutsideCell(cell + Vector3Int.right))
+                    continue;
+                byte face = grid.ReadCell(cell, 0);
                 if (face == HearingGridData.Blocking)
                     return float.PositiveInfinity;
                 total += face * grid.DbPerUnit;
@@ -92,11 +95,26 @@ namespace Fixer33.Perception.Tests
         }
 
         [Test]
-        public void EmptyVolume_StoresNothing()
+        public void EmptyVolume_HasNoLoss()
         {
             HearingGridData grid = Bake(1f, 5);
-            Assert.That(grid.StoredBricks, Is.Zero);
             Assert.That(RowLossDb(grid, 3.5f, 3.5f), Is.Zero);
+            Assert.That(grid.BoundaryCells.Length, Is.GreaterThan(0));
+            foreach (byte loss in grid.BoundaryLoss)
+                Assert.That(loss == 0 || loss == HearingGridData.Blocking, $"an empty volume has no walls at its edge (got {loss})");
+        }
+
+        [Test]
+        public void TightVolume_BoundaryKeepsTheWallLoss()
+        {
+            // The wall is the volume's -X edge: its loss is kept for the hand-over to the open air.
+            Box(new Vector3(0f, 0f, 0f), new Vector3(0.3f, 8f, 8f));
+            HearingGridData grid = Bake(1f, 5);
+            Vector3Int cell = grid.WorldToCell(new Vector3(0.5f, 3.5f, 3.5f));
+            int linear = cell.x + cell.y * grid.CellDims.x + cell.z * grid.CellDims.x * grid.CellDims.y;
+            int index = System.Array.IndexOf(grid.BoundaryCells, linear);
+            Assert.That(index, Is.GreaterThanOrEqualTo(0), "the edge cell is a boundary cell");
+            Assert.That(grid.BoundaryLoss[index * 6] * grid.DbPerUnit, Is.EqualTo(DbPerMetre * 0.3f).Within(3f), "-X face to the outside");
         }
 
         [Test]

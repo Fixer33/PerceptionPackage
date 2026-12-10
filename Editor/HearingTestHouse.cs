@@ -97,7 +97,11 @@ namespace Fixer33.Perception.Editor
             Points["Stair top"] = o + new Vector3(7f, h1, -5f);
             Points["Outside"] = o + new Vector3(0f, 0f, hz + 3f);
 
-            Volume = new Bounds(o + new Vector3(0f, roof * 0.5f, 0f), new Vector3(Width + 8f, roof + 2f, Depth + 8f));
+            // Tight volume: the outer faces of the walls, ground slab and roof. Outside it, sound travels in a straight line; the walls'
+            // loss is paid where it leaves or enters the volume.
+            float bottom = -SlabThickness;
+            float top = roof + SlabThickness;
+            Volume = new Bounds(o + new Vector3(0f, (bottom + top) * 0.5f, 0f), new Vector3(Width, top - bottom, Depth));
         }
 
         private GameObject Box(string name, Vector3 localCenter, Vector3 size, PerceptionMaterialData material)
