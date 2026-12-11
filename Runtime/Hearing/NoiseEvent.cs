@@ -26,6 +26,12 @@ namespace Fixer33.Perception.Hearing
         public float HalfLife;
         public Faction Faction;
         public NoiseCategory Category;
+
+        /// <summary>Share of each face's loss the noise pays, 0..1 (1 = all; an ad-hoc noise is always 1).</summary>
+        public float LossScale;
+
+        /// <summary>The scale applies only to faces crossed going down.</summary>
+        public bool DownwardOnly;
     }
 
     /// <summary>
@@ -75,6 +81,18 @@ namespace Fixer33.Perception.Hearing
 
         public NoiseMode Mode => IsContinuous ? NoiseMode.Continuous : NoiseMode.Pulse;
         public bool IsContinuous { get; }
+
+        /// <summary>Share of each face's loss this noise pays (1 = all). Below 1 it never uses listener fields (see <see cref="UsesListenerFields"/>).</summary>
+        public float MaterialLossScale { get; }
+
+        /// <summary>The scale applies only to faces the sound crosses going down (-Y moves from the source).</summary>
+        public bool DownwardOnly { get; }
+
+        /// <summary>
+        /// Listener fields are filled from the ear and shared by every noise, so they cannot carry a per-noise (or per-direction) loss scale:
+        /// a noise with a scale below 1 always fills on its own (design 6.8).
+        /// </summary>
+        public bool UsesListenerFields => MaterialLossScale >= 1f;
 
         /// <summary>A continuous noise that has not been stopped yet.</summary>
         public bool IsPlaying => IsContinuous && float.IsPositiveInfinity(StopTime);
@@ -232,6 +250,8 @@ namespace Fixer33.Perception.Hearing
             HabituationHalfLife = spec.HalfLife;
             EnvelopeTable = spec.Table;
             MaxPathLength = spec.MaxRadius;
+            MaterialLossScale = Mathf.Clamp01(spec.LossScale);
+            DownwardOnly = spec.DownwardOnly;
         }
 
         /// <summary>Collects the pending fill if its job is done and swaps it in; never blocks. Returns <see cref="IsComplete"/>.</summary>

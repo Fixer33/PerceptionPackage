@@ -110,6 +110,12 @@ namespace Fixer33.Perception.Hearing
 
             /// <summary>World-unique id of the listener field (the cache key of a position walked through it is its negative).</summary>
             public int LFieldId;
+
+            /// <summary>Perceived-position error (see <see cref="ListenerQuery"/>): metres at the threshold (0 = off), fade in dB, seed.</summary>
+            public float ErrorAtThreshold;
+
+            public float ErrorFadeDb;
+            public uint ErrorSeed;
         }
 
         public struct Hit
@@ -144,6 +150,9 @@ namespace Fixer33.Perception.Hearing
             public int Walked;
 
             public int WalkKey;
+
+            /// <summary>Radius of the perceived-position error of this hit (0 = none); set by <see cref="ResolvePerceived"/> in batches.</summary>
+            public float PositionError;
         }
 
         /// <summary>
@@ -602,20 +611,29 @@ namespace Fixer33.Perception.Hearing
             UnsafeParallelHashMap<int, PerceivedCache.Entry>.ReadOnly cache, int openUnits)
         {
             EventView* e = views + hit->View;
-            if (hit->Listener == 0 && q->EarOutdoors != 0)
+            hit->PositionError = 0f;
+            bool errorOn = q->ErrorAtThreshold > 0f;
+            bool outdoorEar = hit->Listener == 0 && q->EarOutdoors != 0;
+            if (outdoorEar && !errorOn)
                 return; // set by Sample: an exit, or the source in plain line
 
             int key = hit->Listener != 0 ? -q->LFieldId : e->FieldVersion;
-            if (cache.TryGetValue(e->EventId, out PerceivedCache.Entry entry) && entry.Version == key && math.all(entry.EarCell == q->EarCell))
+            bool known = cache.TryGetValue(e->EventId, out PerceivedCache.Entry entry);
+            if (known && entry.Version == key && math.all(entry.EarCell == q->EarCell))
             {
                 hit->Perceived = entry.Position;
                 hit->Plain = entry.Plain;
+                hit->PositionError = entry.Radius;
                 return;
             }
 
             float3 position;
             int result;
-            if (hit->Listener != 0)
+            if (outdoorEar)
+            {
+                // Sample has the base position; the error below makes it worth caching.
+            }
+            else if (hit->Listener != 0)
             {
                 var walk = new ListenerWalk
                 {
@@ -656,8 +674,58 @@ namespace Fixer33.Perception.Hearing
                 }
             }
 
+            if (errorOn)
+            {
+                // The radius is fixed when the event is first heard (an older entry keeps it), the direction by the seed: stable for its life.
+                float radius = known ? entry.Radius : ErrorRadius(q->ErrorAtThreshold, q->ErrorFadeDb, hit->Level - hit->Threshold);
+                hit->Perceived = OffsetPosition(grid, hit->Perceived, q->ErrorSeed, e->EventId, radius);
+                hit->PositionError = radius;
+            }
+
             hit->Walked = 1;
             hit->WalkKey = key;
         }
+
+        /// <summary>Radius of the perceived-position error: <c>error * (1 - clamp01(margin / fade))</c>; 0 when errors are off or fade is 0.</summary>
+        public static float ErrorRadius(float errorAtThreshold, float fadeDb, float marginDb)
+        {
+            if (errorAtThreshold <= 0f || fadeDb <= 0f)
+                return 0f;
+            return errorAtThreshold * (1f - math.saturate(marginDb / fadeDb));
+        }
+
+        /// <summary>
+        /// <paramref name="position"/> moved by a horizontal vector of at most <paramref name="radius"/> whose direction and length come from
+        /// (seed, event id) only: the same inputs give the same offset anywhere (Burst or not, direct or batched). The offset must end in an
+        /// air cell of the grid; when it lands in a wall or outside the grid it is shrunk toward the original point (4 steps), and the
+        /// original is returned when none fits. Indoor positions stay in the volume, outdoor ones in the open air.
+        /// </summary>
+        public static float3 OffsetPosition(HearingGridView* grid, float3 position, uint seed, int eventId, float radius)
+        {
+            if (radius <= 0f)
+                return position;
+
+            uint h1 = math.hash(new uint2(seed, (uint)eventId));
+            uint h2 = math.hash(new uint2(h1, 0x9E3779B9u));
+            float angle = (h1 >> 16) * (math.PI * 2f / 65536f);
+            float length = radius * math.sqrt((h2 >> 16) / 65536f);
+            float3 direction = new float3(math.cos(angle), 0f, math.sin(angle));
+            int3 own = grid->WorldToCell(position);
+            bool outdoors = grid->IsOutside(own);
+            for (int step = 0; step < 4; step++)
+            {
+                float3 candidate = position + direction * (length * (1f - step * 0.25f));
+                int3 cell = grid->WorldToCell(candidate);
+                if (!grid->InBounds(cell) || grid->IsOutside(cell) != outdoors)
+                    continue; // never across the volume's edge: indoors stays indoors, the open air stays open air
+                if (outdoors || grid->Fill(cell) < AirFill)
+                    return candidate;
+            }
+
+            return position;
+        }
+
+        /// <summary>A cell with less fill than this counts as air (the fill job's start-cell rule).</summary>
+        public const int AirFill = 128;
     }
 }

@@ -42,6 +42,15 @@ namespace Fixer33.Perception.Hearing
 
         [ReadOnly] public NativeArray<int2> BoundaryRanges;
 
+        /// <summary>
+        /// Share of each face's loss this fill pays, 0..1 (1 = all of it). Always set it: 0 means free passage. The fill spreads from the
+        /// source, so "going down" is the direction the sound travels. Listener fields are filled from the ear and always use 1.
+        /// </summary>
+        public float MaterialLossScale;
+
+        /// <summary>With a scale below 1: it applies only to faces crossed by a -Y move; all others pay in full.</summary>
+        public bool DownwardOnly;
+
         /// <summary>The source in cell units (grid-local; a cell's centre is cell + 0.5).</summary>
         public float3 SourcePoint;
 
@@ -65,6 +74,7 @@ namespace Fixer33.Perception.Hearing
         private float _maxKey;
         [NativeDisableContainerSafetyRestriction] private NativeArray<float> _steps;
         [NativeDisableContainerSafetyRestriction] private NativeArray<float> _factors;
+        [NativeDisableContainerSafetyRestriction] private NativeArray<float> _scaledFactors;
         [NativeDisableContainerSafetyRestriction] private NativeArray<bool> _targetDone;
         [NativeDisableContainerSafetyRestriction] private NativeArray<float> _targetMaxKey;
         private int _targetsLeft;
@@ -101,6 +111,14 @@ namespace Fixer33.Perception.Hearing
             _factors = new NativeArray<float>(256, Allocator.Temp, NativeArrayOptions.UninitializedMemory);
             for (int units = 0; units < 256; units++)
                 _factors[units] = math.pow(10f, units * Grid.DbPerUnit / 20f);
+
+            // Same table with the loss scaled, only when the noise pays part of it.
+            _scaledFactors = new NativeArray<float>(MaterialLossScale < 1f ? 256 : 1, Allocator.Temp, NativeArrayOptions.UninitializedMemory);
+            if (MaterialLossScale < 1f)
+            {
+                for (int units = 0; units < 256; units++)
+                    _scaledFactors[units] = math.pow(10f, units * Grid.DbPerUnit * MaterialLossScale / 20f);
+            }
 
             int targetCount = TargetCells.IsCreated ? TargetCells.Length : 0;
             _targetsLeft = targetCount;
@@ -172,6 +190,7 @@ namespace Fixer33.Perception.Hearing
             _moveOffsets.Dispose();
             _moveKinds.Dispose();
             _factors.Dispose();
+            _scaledFactors.Dispose();
             _steps.Dispose();
             _targetMaxKey.Dispose();
             _targetDone.Dispose();
@@ -208,6 +227,7 @@ namespace Fixer33.Perception.Hearing
             float dbPerUnit = Grid.DbPerUnit;
             int targetCount = TargetCells.IsCreated ? TargetCells.Length : 0;
             bool handover = Boundary.IsCreated && Boundary.Length > 0;
+            bool scaledLoss = MaterialLossScale < 1f;
 
             while (_queued > 0)
             {
@@ -298,6 +318,8 @@ namespace Fixer33.Perception.Hearing
                     int kind = _moveKinds[bit];
 
                     int loss = 0;
+                    float lossFactor = 1f;
+                    float lossDb = 0f;
                     if (kind == 1 && lossy != 0)
                     {
                         int axis = d.x != 0 ? 0 : (d.y != 0 ? 1 : 2);
@@ -307,6 +329,13 @@ namespace Fixer33.Perception.Hearing
                             // The face byte sits on the lower cell: this one for + moves, the neighbour for - moves.
                             int3 lower = d[axis] > 0 ? cell : cell + d;
                             loss = Grid.Read(lower, axis);
+                            if (loss > 0)
+                            {
+                                // Structure-borne sound: scaled faces are the ones crossed going down (or all of them).
+                                bool scaled = scaledLoss && (!DownwardOnly || d.y < 0);
+                                lossFactor = scaled ? _scaledFactors[loss] : _factors[loss];
+                                lossDb = loss * dbPerUnit * (scaled ? MaterialLossScale : 1f);
+                            }
                         }
                     }
 
@@ -314,7 +343,7 @@ namespace Fixer33.Perception.Hearing
                     if (path > MaxPathLength)
                         continue;
 
-                    float key = math.max(1f, path) * currentFactor * _factors[loss];
+                    float key = math.max(1f, path) * currentFactor * lossFactor;
                     if (key > _maxKey)
                         continue;
 
@@ -323,7 +352,7 @@ namespace Fixer33.Perception.Hearing
                     if (fieldIndex >= 0 && key >= Field.Cells[fieldIndex].Key)
                         continue;
 
-                    var value = new FieldCell { Key = key, PathLength = path, MaterialLoss = current.MaterialLoss + loss * dbPerUnit, Parent = cellLinear };
+                    var value = new FieldCell { Key = key, PathLength = path, MaterialLoss = current.MaterialLoss + lossDb, Parent = cellLinear };
                     if (fieldIndex >= 0)
                         Field.Cells[fieldIndex] = value;
                     else

@@ -306,7 +306,7 @@ namespace Fixer33.Perception.Hearing
                     NoiseEvent noise = _batchEvents[hit.View];
                     var perceived = (position: (Vector3)hit.Perceived, plain: hit.Plain != 0);
                     if (hit.Walked != 0)
-                        cache.Set(noise.Id, hit.WalkKey, earCell, perceived);
+                        cache.Set(noise.Id, hit.WalkKey, earCell, perceived, hit.PositionError);
 
                     NoiseSampler.EventView view = views[hit.View];
                     float salience = HabituatedSalience(noise, listener.FirstHeard, _batchTime);

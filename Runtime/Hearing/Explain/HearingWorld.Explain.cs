@@ -214,6 +214,8 @@ namespace Fixer33.Perception.Hearing
                 ListenerThresholdDb = listener.ThresholdDb,
                 SleepDb = baseThreshold - listener.ThresholdDb,
                 AmbientFloorDb = _ambientDb > 0f ? _ambientDb - margin : float.NegativeInfinity,
+                MaterialLossScale = noise.MaterialLossScale,
+                MaterialLossDownwardOnly = noise.DownwardOnly,
             };
             x.LevelAtEarDb = x.SourceDb - x.DistanceLossDb;
             x.EffectiveThresholdDb = Mathf.Max(baseThreshold, x.AmbientFloorDb);

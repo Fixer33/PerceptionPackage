@@ -260,6 +260,7 @@ namespace Fixer33.Perception.Hearing
                 MaxRadius = maxRadius,
                 EnvelopeSeconds = Mathf.Max(0.05f, duration), // like a pulse profile: a zero-length noise would end before anyone heard it
                 Salience = salience,
+                LossScale = 1f,
             }, emitter, instigator);
         }
 
@@ -330,6 +331,8 @@ namespace Fixer33.Perception.Hearing
             HalfLife = profile.HabituationHalfLife,
             Faction = faction,
             Category = profile.Category,
+            LossScale = profile.MaterialLossScale,
+            DownwardOnly = profile.DownwardOnly,
         };
 
         /// <summary>
@@ -420,7 +423,8 @@ namespace Fixer33.Perception.Hearing
             bool outdoorSource = _outside.IsOutside(sourceCell);
             int3 lookupCell = sourceCell;
             bool lookupOk = false;
-            if (!spec.Continuous && _listenerFieldList.Count > 0)
+            // A noise that pays only part of the face loss (impacts through floors) cannot be read from the listeners' shared fields: it fills on its own.
+            if (!spec.Continuous && spec.LossScale >= 1f && _listenerFieldList.Count > 0)
                 lookupOk = outdoorSource || (TryCompleteGridWrites() && FindStartCell(sourceCell, out lookupCell));
             int covered = 0;
 
@@ -514,6 +518,8 @@ namespace Fixer33.Perception.Hearing
                     MaxAttenuation = Mathf.Max(0f, maxAttenuation),
                     MaxRadius = maxRadius,
                     UseTargets = fillTargets && _targetScratch.Count > 0,
+                    LossScale = noise.MaterialLossScale,
+                    DownwardOnly = noise.DownwardOnly,
                 });
             }
 
@@ -545,6 +551,12 @@ namespace Fixer33.Perception.Hearing
 
             /// <summary>Stop once every listener in <see cref="TargetScratch"/> is reached (a pulse); false = fill to the limit.</summary>
             public bool UseTargets;
+
+            /// <summary>Share of each face's loss the fill pays, 0..1. Always set it (the default 0 means no loss at all); 1 = unscaled, which listener fields always use.</summary>
+            public float LossScale;
+
+            /// <summary>The scale applies only to faces crossed going down (-Y moves, in the direction the fill spreads).</summary>
+            public bool DownwardOnly;
         }
 
         /// <summary>
@@ -588,6 +600,8 @@ namespace Fixer33.Perception.Hearing
                 SourcePoint = ((float3)request.Position - _view.Origin) / _view.CellSize,
                 OutdoorSource = buffers.OutdoorSource,
                 Exits = buffers.Exits,
+                MaterialLossScale = request.LossScale,
+                DownwardOnly = request.DownwardOnly,
             };
 
             if (_fillMode == FillMode.Immediate)
@@ -866,6 +880,8 @@ namespace Fixer33.Perception.Hearing
                 MaxAttenuation = Mathf.Max(0f, sizing - threshold),
                 MaxRadius = noise.MaxPathLength,
                 UseTargets = false,
+                LossScale = noise.MaterialLossScale,
+                DownwardOnly = noise.DownwardOnly,
             });
         }
 
@@ -930,17 +946,19 @@ namespace Fixer33.Perception.Hearing
                 NoiseEvent noise = _events[_eventViews[hit.View].ListIndex];
 
                 (Vector3 position, bool plain) perceived;
+                float error = 0f;
                 if (hit.Listener != 0)
                 {
                     // Through the listener field: walk from the source (or the exit facing it) toward the ear. Cached per listener
                     // field (a negative key, never equal to an event's field version) and ear cell.
                     int key = -listenerField.FieldId;
-                    if (perceivedCache == null || !perceivedCache.TryGet(noise.Id, key, ear, out perceived))
+                    if (perceivedCache == null || !perceivedCache.TryGet(noise.Id, key, ear, out perceived, out error))
                     {
                         if (TryCompleteGridWrites())
                         {
                             perceived = FindPerceivedPositionInListenerField(noise, own, hit.WalkFrom, ear);
-                            perceivedCache?.Set(noise.Id, key, ear, perceived);
+                            error = ApplyPositionError(listener, noise, hit, perceivedCache, ref perceived);
+                            perceivedCache?.Set(noise.Id, key, ear, perceived, error);
                         }
                         else if (perceivedCache == null)
                         {
@@ -948,7 +966,7 @@ namespace Fixer33.Perception.Hearing
                             DeferredWalks++;
                             perceived = (noise.FieldPosition, false);
                         }
-                        else if (!perceivedCache.TryGetAny(noise.Id, out perceived))
+                        else if (!perceivedCache.TryGetAny(noise.Id, out perceived, out error))
                         {
                             DeferredWalks++;
                             continue;
@@ -958,13 +976,37 @@ namespace Fixer33.Perception.Hearing
                 else if (query.EarOutdoors != 0)
                 {
                     perceived = (hit.Perceived, hit.Plain != 0);
+                    if (listener.PositionErrorAtThreshold > 0f)
+                    {
+                        // The base position is cheap here, but the radius must stay what it was when the event was first heard: cache it.
+                        // Placing the offset reads the grid, which a stamp job may be writing: then the hit is reported without it (not cached).
+                        if (perceivedCache == null || !perceivedCache.TryGet(noise.Id, noise.FieldVersion, ear, out perceived, out error))
+                        {
+                            perceived = (hit.Perceived, hit.Plain != 0);
+                            if (TryCompleteGridWrites())
+                            {
+                                error = ApplyPositionError(listener, noise, hit, perceivedCache, ref perceived);
+                                perceivedCache?.Set(noise.Id, noise.FieldVersion, ear, perceived, error);
+                            }
+                            else if (perceivedCache != null && perceivedCache.TryGetAny(noise.Id, out perceived, out error))
+                            {
+                                // an older position of this event is better than none
+                            }
+                            else
+                            {
+                                perceived = (hit.Perceived, hit.Plain != 0);
+                                error = 0f;
+                            }
+                        }
+                    }
                 }
-                else if (perceivedCache == null || !perceivedCache.TryGet(noise.Id, noise.FieldVersion, ear, out perceived))
+                else if (perceivedCache == null || !perceivedCache.TryGet(noise.Id, noise.FieldVersion, ear, out perceived, out error))
                 {
                     if (TryCompleteGridWrites())
                     {
                         perceived = FindPerceivedPosition(noise, ear);
-                        perceivedCache?.Set(noise.Id, noise.FieldVersion, ear, perceived);
+                        error = ApplyPositionError(listener, noise, hit, perceivedCache, ref perceived);
+                        perceivedCache?.Set(noise.Id, noise.FieldVersion, ear, perceived, error);
                     }
                     else if (perceivedCache == null)
                     {
@@ -972,7 +1014,7 @@ namespace Fixer33.Perception.Hearing
                         DeferredWalks++;
                         perceived = (noise.FieldPosition, false);
                     }
-                    else if (!perceivedCache.TryGetAny(noise.Id, out perceived))
+                    else if (!perceivedCache.TryGetAny(noise.Id, out perceived, out error))
                     {
                         // The walk reads faces and a stamp job is writing them: a first hear waits one frame (never the main thread).
                         DeferredWalks++;
@@ -980,6 +1022,7 @@ namespace Fixer33.Perception.Hearing
                     }
                 }
 
+                hit.PositionError = error;
                 float salience = HabituatedSalience(noise, listener.FirstHeard, now);
                 results.Add(MakeHeard(noise, hit, perceived.position, perceived.plain, noise.FieldPosition, noise.SourceDb, salience, earPosition, now));
             }
@@ -1025,6 +1068,9 @@ namespace Fixer33.Perception.Hearing
                 BrickDims = _view.BrickDims,
                 Origin = _view.Origin,
                 CellSize = _view.CellSize,
+                ErrorAtThreshold = listener.PositionErrorAtThreshold,
+                ErrorFadeDb = listener.PositionErrorFadeDb,
+                ErrorSeed = listener.PositionErrorSeed,
             };
             if (own != null)
             {
@@ -1079,6 +1125,7 @@ namespace Fixer33.Perception.Hearing
                 Salience = salience,
                 PerceivedPosition = perceived,
                 ExactPosition = exact, // the position the field and the wave path were measured from (see NoiseEvent.FieldPosition)
+                PositionError = hit.PositionError,
                 PathLength = hit.Path,
                 MaterialLoss = hit.Material,
                 StraightLineDb = sourceDb - 20f * Mathf.Log10(Mathf.Max(1f, straight)),
@@ -1136,6 +1183,8 @@ namespace Fixer33.Perception.Hearing
                 LookupCell = noise.LookupCell,
                 LookupOk = noise.LookupOk ? 1 : 0,
                 ListIndex = listIndex,
+                EventId = noise.Id,
+                FieldVersion = noise.FieldVersion,
                 Start = noise.StartTime,
                 Stop = noise.StopTime,
                 EnvLen = noise.EnvelopeSeconds,
@@ -1161,6 +1210,27 @@ namespace Fixer33.Perception.Hearing
                 views[noise.ViewIndex].Level = noise.SourceDb;
                 views[noise.ViewIndex].Stop = noise.StopTime;
             }
+        }
+
+        /// <summary>
+        /// Moves a freshly walked perceived position by the listener's error (see <see cref="NoiseSampler.OffsetPosition"/>). The radius is the
+        /// one this event was first heard with when the cache knows it, else it comes from the margin of this hit; returns it.
+        /// </summary>
+        private unsafe float ApplyPositionError(in ListenerQuery listener, NoiseEvent noise, in NoiseSampler.Hit hit, PerceivedCache cache,
+            ref (Vector3 position, bool plain) perceived)
+        {
+            if (listener.PositionErrorAtThreshold <= 0f)
+                return 0f;
+
+            if (cache == null || !cache.TryGetRadius(noise.Id, out float radius))
+                radius = NoiseSampler.ErrorRadius(listener.PositionErrorAtThreshold, listener.PositionErrorFadeDb, hit.Level - hit.Threshold);
+            if (radius > 0f)
+            {
+                HearingGridView view = _view;
+                perceived.position = NoiseSampler.OffsetPosition(&view, perceived.position, listener.PositionErrorSeed, noise.Id, radius);
+            }
+
+            return radius;
         }
 
         /// <summary>

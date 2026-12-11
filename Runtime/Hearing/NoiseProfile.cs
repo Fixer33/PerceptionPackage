@@ -44,6 +44,14 @@ namespace Fixer33.Perception.Hearing
         [Tooltip("Speed of the sound wave in m/s. 0 = instant. Lower it for gameplay (a gunshot heard later far away).")]
         [SerializeField, Min(0f)] private float _propagationSpeed = 343f;
 
+        [Tooltip("How much of the walls' and floors' loss this noise pays (0..1). 1 = all of it (voices, steps: airborne sound). Lower for noises that " +
+                 "travel through the structure itself (a jump landing, a thrown object, a door slam): they carry through a floor slab better than a voice does.")]
+        [SerializeField, Range(0f, 1f)] private float _materialLossScale = 1f;
+
+        [Tooltip("The scale above applies only to faces the sound crosses going down (landings and drops travel down through a slab); every other face pays its full loss. " +
+                 "Off = the scale applies to every face.")]
+        [SerializeField] private bool _downwardOnly = true;
+
         [Tooltip("Optional label (identity only).")]
         [SerializeField] private NoiseCategory _category;
 
@@ -63,6 +71,12 @@ namespace Fixer33.Perception.Hearing
         public float HabituationHalfLife { get => _habituationHalfLife; set => _habituationHalfLife = Mathf.Max(0f, value); }
         public float PropagationSpeed { get => _propagationSpeed; set => _propagationSpeed = Mathf.Max(0f, value); }
         public NoiseCategory Category { get => _category; set => _category = value; }
+
+        /// <summary>Share of each face's loss this noise pays, 0..1 (1 = all, today's behaviour). See <see cref="DownwardOnly"/>.</summary>
+        public float MaterialLossScale { get => _materialLossScale; set => _materialLossScale = Mathf.Clamp01(value); }
+
+        /// <summary>The scale applies only to faces crossed going down (-Y moves from the source); other faces pay in full. False = every face is scaled.</summary>
+        public bool DownwardOnly { get => _downwardOnly; set => _downwardOnly = value; }
 
         /// <summary>Goes up whenever the envelope or the mode changes; the world refreshes its table then.</summary>
         public int Version => _version;

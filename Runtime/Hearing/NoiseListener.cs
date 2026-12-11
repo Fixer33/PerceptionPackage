@@ -61,6 +61,12 @@ namespace Fixer33.Perception.Hearing
                  "Never hears every noise through the noises' own fills.")]
         [SerializeField] private ListenerFieldOverride _listenerField = ListenerFieldOverride.Auto;
 
+        [Tooltip("How far off, in metres, the perceived position of a noise is when it is only just above the threshold (0 = exact). It shrinks to 0 as the noise gets louder (see the fade below).")]
+        [SerializeField, Min(0f)] private float _positionErrorAtThreshold = 2f;
+
+        [Tooltip("The error is gone once a noise is this many dB above the effective threshold when first heard; in between it shrinks linearly.")]
+        [SerializeField, Min(0f)] private float _positionErrorFadeDb = 15f;
+
         [SerializeField] private bool _drawDebug = true;
 
         private readonly List<HeardNoise> _heard = new();
@@ -117,6 +123,34 @@ namespace Fixer33.Perception.Hearing
             }
         }
         public float MaskingMarginDb { get => _maskingMarginDb; set => _maskingMarginDb = Mathf.Max(0f, value); }
+
+        /// <summary>
+        /// Perceived-position error of a noise just above the threshold, metres (0 = exact). When a noise is first heard its perceived position
+        /// is moved by a random horizontal vector of at most <c>error * (1 - clamp01(margin / <see cref="PositionErrorFadeDb"/>))</c>, margin
+        /// being the dB above the effective threshold then; the offset stays the same for the life of the event.
+        /// </summary>
+        public float PositionErrorAtThreshold { get => _positionErrorAtThreshold; set => _positionErrorAtThreshold = Mathf.Max(0f, value); }
+
+        /// <summary>Margin above the threshold, dB, at which the perceived-position error has faded to nothing.</summary>
+        public float PositionErrorFadeDb { get => _positionErrorFadeDb; set => _positionErrorFadeDb = Mathf.Max(0f, value); }
+
+        /// <summary>
+        /// Seed of this listener's position errors (with the event id it decides the offset). Defaults to a number from the order listeners
+        /// were first used in, so it is repeatable for a scripted run; set it to pin it. No global random state is used.
+        /// </summary>
+        public uint PositionErrorSeed
+        {
+            get
+            {
+                if (_errorSeed == 0)
+                    _errorSeed = ++_nextErrorSeed;
+                return _errorSeed;
+            }
+            set => _errorSeed = value;
+        }
+
+        private uint _errorSeed;
+        private static uint _nextErrorSeed;
 
         public float SampleInterval
         {
@@ -401,6 +435,9 @@ namespace Fixer33.Perception.Hearing
                 AlwaysHearCategories = _alwaysMask,
                 FirstHeard = _firstHeard,
                 Listener = this,
+                PositionErrorAtThreshold = _positionErrorAtThreshold,
+                PositionErrorFadeDb = _positionErrorFadeDb,
+                PositionErrorSeed = PositionErrorSeed,
             };
         }
 
@@ -518,6 +555,10 @@ namespace Fixer33.Perception.Hearing
         }
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
-        private static void ResetStatics() => Enabled.Clear();
+        private static void ResetStatics()
+        {
+            Enabled.Clear();
+            _nextErrorSeed = 0;
+        }
     }
 }

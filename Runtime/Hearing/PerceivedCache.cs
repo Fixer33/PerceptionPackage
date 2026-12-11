@@ -24,6 +24,9 @@ namespace Fixer33.Perception.Hearing
             public int3 EarCell;
             public float3 Position;
             public int Plain;
+
+            /// <summary>Radius of the position error, from the margin when the event was first heard; it stays for the event's life.</summary>
+            public float Radius;
         }
 
         private UnsafeParallelHashMap<int, Entry> _map;
@@ -34,35 +37,53 @@ namespace Fixer33.Perception.Hearing
         public int Count => _map.IsCreated ? _map.Count() : 0;
 
         /// <summary>The cached position of this event, only when it was computed for this field version and ear cell.</summary>
-        internal bool TryGet(int eventId, int fieldVersion, int3 earCell, out (Vector3 position, bool plain) perceived)
+        internal bool TryGet(int eventId, int fieldVersion, int3 earCell, out (Vector3 position, bool plain) perceived, out float radius)
         {
             if (_map.IsCreated && _map.TryGetValue(eventId, out Entry entry) && entry.Version == fieldVersion && math.all(entry.EarCell == earCell))
             {
                 perceived = (entry.Position, entry.Plain != 0);
+                radius = entry.Radius;
                 return true;
             }
 
             perceived = default;
+            radius = 0f;
+            return false;
+        }
+
+        /// <summary>The position-error radius this event was first heard with (any field version and ear cell); false when it was never cached.</summary>
+        internal bool TryGetRadius(int eventId, out float radius)
+        {
+            if (_map.IsCreated && _map.TryGetValue(eventId, out Entry entry))
+            {
+                radius = entry.Radius;
+                return true;
+            }
+
+            radius = 0f;
             return false;
         }
 
         /// <summary>The cached position of this event for any field version and ear cell (stale is better than nothing while the grid is being written).</summary>
-        internal bool TryGetAny(int eventId, out (Vector3 position, bool plain) perceived)
+        internal bool TryGetAny(int eventId, out (Vector3 position, bool plain) perceived, out float radius)
         {
             if (_map.IsCreated && _map.TryGetValue(eventId, out Entry entry))
             {
                 perceived = (entry.Position, entry.Plain != 0);
+                radius = entry.Radius;
                 return true;
             }
 
             perceived = default;
+            radius = 0f;
             return false;
         }
 
-        internal void Set(int eventId, int fieldVersion, int3 earCell, (Vector3 position, bool plain) perceived)
+        /// <summary>Stores a position (with its error already applied) and the radius of that error.</summary>
+        internal void Set(int eventId, int fieldVersion, int3 earCell, (Vector3 position, bool plain) perceived, float radius)
         {
             EnsureCreated();
-            _map[eventId] = new Entry { Version = fieldVersion, EarCell = earCell, Position = perceived.position, Plain = perceived.plain ? 1 : 0 };
+            _map[eventId] = new Entry { Version = fieldVersion, EarCell = earCell, Position = perceived.position, Plain = perceived.plain ? 1 : 0, Radius = radius };
         }
 
         public bool Contains(int eventId) => _map.IsCreated && _map.ContainsKey(eventId);

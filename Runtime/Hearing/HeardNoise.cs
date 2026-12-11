@@ -30,6 +30,12 @@ namespace Fixer33.Perception.Hearing
         public Vector3 PerceivedPosition;
 
         /// <summary>
+        /// Radius, metres, the perceived position may be off by: the listener's error scaled by how far above its threshold the noise was when
+        /// first heard (0 = exact, or errors off). <see cref="ExactPosition"/> is never changed.
+        /// </summary>
+        public float PositionError;
+
+        /// <summary>
         /// The source position the sound path was measured from: <see cref="NoiseEvent.FieldPosition"/>. For a pulse that is the real
         /// position; for a moving continuous source it is where the emitter was at the last refill (the same position the level, the wave
         /// arrival and <see cref="PerceivedPosition"/> are based on, so they stay consistent). For debugging and for games that want it;

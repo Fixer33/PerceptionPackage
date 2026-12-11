@@ -242,6 +242,8 @@ namespace Fixer33.Perception.Hearing
                     MaxAttenuation = Mathf.Max(0f, sizing - threshold),
                     MaxRadius = noise.MaxPathLength,
                     UseTargets = _stopAtListeners && !anyOutdoors && _targetScratch.Count > 0,
+                    LossScale = noise.MaterialLossScale,
+                    DownwardOnly = noise.DownwardOnly,
                 });
             }
 
@@ -266,6 +268,7 @@ namespace Fixer33.Perception.Hearing
                 MaxAttenuation = _listenerFieldBudgetDb,
                 MaxRadius = _listenerFieldRadius,
                 UseTargets = false,
+                LossScale = 1f, // shared by every noise: a noise with its own loss scale never reads it (NoiseEvent.UsesListenerFields)
             }, _listenerPools);
             field.Slot.SetPending(buffers);
             field.EarCell = cell;

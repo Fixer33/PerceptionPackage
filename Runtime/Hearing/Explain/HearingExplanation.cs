@@ -135,6 +135,15 @@ namespace Fixer33.Perception.Hearing
         /// <summary>Loss from the faces on the path, dB (the sum of <see cref="Faces"/>, up to rounding).</summary>
         public float MaterialLossDb;
 
+        /// <summary>
+        /// Share of each face's loss this noise pays (1 = all; <see cref="NoiseProfile.MaterialLossScale"/>). <see cref="MaterialLossDb"/> and
+        /// <see cref="Faces"/> already have it applied (faces crossed going down when <see cref="MaterialLossDownwardOnly"/>).
+        /// </summary>
+        public float MaterialLossScale = 1f;
+
+        /// <summary>The scale applies only to faces crossed going down.</summary>
+        public bool MaterialLossDownwardOnly;
+
         /// <summary>Source - distance - materials + envelope gain, dB (-infinity when the noise is over).</summary>
         public float LevelAtEarDb;
 
@@ -194,6 +203,7 @@ namespace Fixer33.Perception.Hearing
             sb.Append("#").Append(EventId).Append(' ').Append(EventName).Append(" -> ").Append(listener).Append(": ").Append(Summary()).Append('\n');
             sb.Append("  level ").Append(LevelAtEarDb.ToString("0.0")).Append(" = source ").Append(SourceDb.ToString("0.0"))
                 .Append(" - distance ").Append(DistanceLossDb.ToString("0.0")).Append(" - materials ").Append(MaterialLossDb.ToString("0.0"))
+                .Append(MaterialLossScale < 1f ? $" (scale {MaterialLossScale:0.00}{(MaterialLossDownwardOnly ? ", downward only" : "")})" : "")
                 .Append(" + envelope ").Append(EnvelopeGainDb.ToString("0.0")).Append('\n');
             sb.Append("  threshold ").Append(EffectiveThresholdDb.ToString("0.0")).Append(" = max(listener ").Append(ListenerThresholdDb.ToString("0.0"))
                 .Append(" + sleep ").Append(SleepDb.ToString("0.0")).Append(", ambient floor ").Append(Format(AmbientFloorDb))

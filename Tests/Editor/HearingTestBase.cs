@@ -24,6 +24,7 @@ namespace Fixer33.Perception.Tests
             var listener = new GameObject("Listener (test)").AddComponent<NoiseListener>();
             listener.transform.position = feet;
             listener.ThresholdDb = thresholdDb;
+            listener.PositionErrorAtThreshold = 0f; // exact perceived positions; PositionErrorTests turns the error on
             listener.Register();
             _listeners.Add(listener);
             _owned.Add(listener.gameObject);

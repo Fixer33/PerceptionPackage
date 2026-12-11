@@ -166,22 +166,85 @@ namespace Fixer33.Perception.Tests
             Assert.That(slam.MarginDb, Is.GreaterThan(7f), slam.ToString());
         }
 
-        // ---- 5. the floor above --------------------------------------------------------------------------------------------------------
+        // ---- 5. the floor above and below -------------------------------------------------------------------------------------------
 
         [Test]
-        public void FloorAbove_ThroughTheSlab_WalkingIsNotHeard_JumpIsHeard()
+        public void FloorBelow_ThroughTheSlab_WalkingAndRunningUpstairsAreNotHeard_JumpIs()
         {
             Build(capVent: true);
-            NoiseListener ai = Listener(P("D"), HearingPresets.Attentive);
+            NoiseListener ai = Listener(P("A"), HearingPresets.Attentive); // downstairs
 
-            HearingExplanation walk = Release(HearingPresets.Walk, P("A") + Feet, ai);
+            HearingExplanation walk = Release(HearingPresets.Walk, P("D") + Feet, ai); // upstairs, straight above
             AssertNotHeardBelow(walk);
             Assert.That(walk.MarginDb, Is.LessThan(-10f), walk.ToString());
+            Assert.That(walk.MaterialLossScale, Is.EqualTo(1f));
 
-            HearingExplanation jump = Release(HearingPresets.JumpLanding, P("A") + Feet, ai);
+            HearingExplanation run = Release(HearingPresets.Run, P("D") + Feet, ai);
+            AssertNotHeardBelow(run);
+
+            // The real slab is 55 dB airborne; the landing pays 0.8 of it going down.
+            HearingExplanation jump = Release(HearingPresets.JumpLanding, P("D") + Feet, ai);
             Assert.That(jump.Verdict, Is.EqualTo(HearingVerdict.Heard), jump.ToString());
             Assert.That(jump.MarginDb, Is.GreaterThan(3f), jump.ToString());
-            Assert.That(jump.Faces.Sum(f => f.Db), Is.InRange(35f, 60f), "the slab\n" + jump);
+            Assert.That(jump.MaterialLossScale, Is.EqualTo(0.8f));
+            Assert.That(jump.Faces.Sum(f => f.Db), Is.InRange(38f, 50f), "0.8 of the slab\n" + jump);
+            Assert.That(jump.MaterialLossDb, Is.EqualTo(jump.Faces.Sum(f => f.Db)).Within(0.5f), jump.ToString());
+        }
+
+        [Test]
+        public void FloorAbove_AJumpDownstairsPaysTheFullSlab_WhenDownwardOnly()
+        {
+            Build(capVent: true);
+            NoiseListener ai = Listener(P("D"), HearingPresets.Attentive); // upstairs
+
+            // Same position, same listener: the preset jump (0.8, downward only), the same jump at full loss, and a jump that scales every face.
+            HearingExplanation preset = Impact(HearingPresets.JumpLanding, 0.8f, true, P("A") + Feet, ai);
+            HearingExplanation full = Impact(HearingPresets.JumpLanding, 1f, true, P("A") + Feet, ai);
+            HearingExplanation everyFace = Impact(HearingPresets.JumpLanding, 0.8f, false, P("A") + Feet, ai);
+
+            // Whatever route wins (the slab, or round through the stairs on a fine grid), going up pays every face in full.
+            Assert.That(preset.Verdict, Is.EqualTo(full.Verdict), preset.ToString());
+            Assert.That(preset.MaterialLossDb, Is.EqualTo(full.MaterialLossDb).Within(0.1f), "going up pays everything\n" + preset);
+            Assert.That(preset.LevelAtEarDb, Is.EqualTo(full.LevelAtEarDb).Within(0.1f), preset.ToString());
+            Assert.That(preset.Faces.Sum(f => f.Db), Is.EqualTo(full.Faces.Sum(f => f.Db)).Within(0.1f), preset.ToString());
+            Assert.That(everyFace.IsHeard, Is.True, "DownwardOnly off scales the faces going up too\n" + everyFace);
+            Assert.That(everyFace.MaterialLossDb, Is.GreaterThan(20f), everyFace.ToString());
+            if (full.Verdict == HearingVerdict.NoPath)
+                Assert.That(preset.Verdict, Is.EqualTo(HearingVerdict.NoPath), "the whole slab is more than a jump has\n" + preset);
+            else
+                Assert.That(everyFace.MaterialLossDb, Is.LessThan(full.MaterialLossDb * 0.9f), everyFace.ToString());
+        }
+
+        [Test]
+        public void ScaledNoise_FillsOnItsOwn_EvenWhenListenerFieldsCoverEveryone()
+        {
+            Build(capVent: true);
+            NoiseListener ai = Listener(P("A"), HearingPresets.Attentive);
+            World.CompleteListenerFields();
+            World.AdvanceManualTime(1f);
+            World.Tick();
+
+            NoiseEvent walk = World.Emit(P("D") + Feet, Own(HearingPresets.Walk.Create()));
+            NoiseEvent jump = World.Emit(P("D") + Feet, Own(HearingPresets.JumpLanding.Create()));
+            Assert.That(jump, Is.Not.Null);
+            Assert.That(jump.HasOwnField, Is.True, "scale 0.8: not read from the listener field (it is filled from the ear, shared by every noise)");
+            Assert.That(jump.UsesListenerFields, Is.False);
+            if (walk != null && _listenerFields)
+                Assert.That(walk.UsesListenerFields, Is.True);
+        }
+
+        /// <summary>A preset's jump with its own loss scale, released and explained for <paramref name="listener"/>.</summary>
+        private HearingExplanation Impact(HearingPresets.ProfilePreset preset, float scale, bool downwardOnly, Vector3 feet, NoiseListener listener)
+        {
+            NoiseProfile profile = Own(preset.Create());
+            profile.MaterialLossScale = scale;
+            profile.DownwardOnly = downwardOnly;
+            World.AdvanceManualTime(1f);
+            World.Tick();
+            NoiseEvent noise = World.Emit(feet, profile);
+            Assert.That(noise, Is.Not.Null);
+            World.AdvanceManualTime(0.1f);
+            return World.Explain(listener, noise);
         }
 
         // ---- 6. the street ---------------------------------------------------------------------------------------------------------------
@@ -322,7 +385,7 @@ namespace Fixer33.Perception.Tests
         {
             AssertLoss(HearingPresets.DrywallPartition, 33.8f);
             AssertLoss(HearingPresets.ConcreteWall, 55f);
-            AssertLoss(HearingPresets.FloorSlab, 46.1f);
+            AssertLoss(HearingPresets.FloorSlab, 55f);
             AssertLoss(HearingPresets.WoodenDoor, 19f);
             AssertLoss(HearingPresets.MetalDoor, 30f);
             AssertLoss(HearingPresets.GarageDoor, 21.5f);
@@ -394,6 +457,27 @@ namespace Fixer33.Perception.Tests
 
             Assert.That(HearingPresets.Profiles.Count, Is.EqualTo(14));
             Assert.That(HearingPresets.Materials.Count, Is.EqualTo(8));
+        }
+
+        [Test]
+        public void ImpactPresets_PayEightyPercentOfTheLossGoingDown_EveryOtherPresetAllOfIt()
+        {
+            foreach (HearingPresets.ProfilePreset preset in HearingPresets.Profiles)
+            {
+                bool impact = preset.Name == "Jump Landing" || preset.Name == "Thrown Object Impact" || preset.Name == "Door Slam";
+                Assert.That(preset.MaterialLossScale, Is.EqualTo(impact ? 0.8f : 1f), preset.Name);
+                Assert.That(preset.DownwardOnly, Is.True, preset.Name);
+                NoiseProfile profile = preset.Create();
+                try
+                {
+                    Assert.That(profile.MaterialLossScale, Is.EqualTo(preset.MaterialLossScale), preset.Name);
+                    Assert.That(profile.DownwardOnly, Is.EqualTo(preset.DownwardOnly), preset.Name);
+                }
+                finally
+                {
+                    Object.DestroyImmediate(profile);
+                }
+            }
         }
 
         [Test]

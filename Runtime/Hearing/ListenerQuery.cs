@@ -23,6 +23,15 @@ namespace Fixer33.Perception.Hearing
         /// <summary>Optional, per listener: the time each event was first heard, for habituation. The world adds entries; the owner prunes them.</summary>
         public Dictionary<int, float> FirstHeard;
 
+        /// <summary>Perceived-position error of a noise just above the threshold, metres; 0 = exact (see <see cref="NoiseListener.PositionErrorAtThreshold"/>).</summary>
+        public float PositionErrorAtThreshold;
+
+        /// <summary>Margin above the threshold at which the error has faded to nothing, dB.</summary>
+        public float PositionErrorFadeDb;
+
+        /// <summary>Seed of the offsets (with the event id).</summary>
+        public uint PositionErrorSeed;
+
         /// <summary>The listener asking (its listener field is used, design 6.8); null = the ear only (a field filled from the same ear cell is used if any).</summary>
         internal NoiseListener Listener;
 

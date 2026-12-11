@@ -32,9 +32,17 @@ namespace Fixer33.Perception.Editor
             public readonly float HabituationHalfLife;
             public readonly string Note;
 
+            /// <summary>Share of each face's loss the noise pays (1 = all, airborne only).</summary>
+            public readonly float MaterialLossScale;
+
+            /// <summary>The scale applies only to faces crossed going down.</summary>
+            public readonly bool DownwardOnly;
+
             public ProfilePreset(string name, float levelDb, float maxRadius, NoiseMode mode, float envelopeSeconds, float releaseSeconds,
-                float salience, float habituationHalfLife, string note)
+                float salience, float habituationHalfLife, string note, float materialLossScale = 1f, bool downwardOnly = true)
             {
+                MaterialLossScale = materialLossScale;
+                DownwardOnly = downwardOnly;
                 Name = name;
                 LevelDb = levelDb;
                 MaxRadius = maxRadius;
@@ -68,6 +76,8 @@ namespace Fixer33.Perception.Editor
                 profile.ReleaseSeconds = ReleaseSeconds;
                 profile.Salience = Salience;
                 profile.HabituationHalfLife = HabituationHalfLife;
+                profile.MaterialLossScale = MaterialLossScale;
+                profile.DownwardOnly = DownwardOnly;
                 profile.Notes = Note;
             }
         }
@@ -137,18 +147,25 @@ namespace Fixer33.Perception.Editor
 
         // ---- noise profiles -----------------------------------------------------------------------------------------------------
 
-        private static ProfilePreset Pulse(string name, float db, float radius, float length, float salience, string note) =>
-            new(name, db, radius, NoiseMode.Pulse, length, 0f, salience, 0f, note);
+        private static ProfilePreset Pulse(string name, float db, float radius, float length, float salience, string note, float lossScale = 1f) =>
+            new(name, db, radius, NoiseMode.Pulse, length, 0f, salience, 0f, note, lossScale);
+
+        /// <summary>
+        /// Impacts that also travel through the structure (slab, frame) pay 0.8 of a face's loss when they cross it going down (DownwardOnly):
+        /// a slab of 55 dB airborne costs them 44 dB. Going up or sideways they pay all of it, like a voice. Structure-borne impact sound is
+        /// carried best downward from the impact point, and a floor's impact rating (IIC / Lnw) is a downward figure.
+        /// </summary>
+        private const float ImpactLossScale = 0.8f;
 
         // Pulses have no habituation: every footstep or impact is a new event. MaxRadius is a performance cap only.
         public static readonly ProfilePreset Walk = Pulse("Walk", 50f, 40f, 0.15f, 0.15f, "Shoed footfall on wood or tile, 45-55 dBA at 1 m.");
         public static readonly ProfilePreset Sneak = Pulse("Sneak", 35f, 10f, 0.20f, 0.05f, "Soft-soled or careful step, 30-40 dBA.");
         public static readonly ProfilePreset Run = Pulse("Run", 62f, 60f, 0.15f, 0.30f, "Running steps, 60-70 dBA.");
-        public static readonly ProfilePreset JumpLanding = Pulse("Jump Landing", 85f, 80f, 0.35f, 0.60f, "Heavy landing on a hard floor, 80-90 dBA.");
-        public static readonly ProfilePreset ThrownImpact = Pulse("Thrown Object Impact", 80f, 80f, 0.25f, 0.60f, "Bottle, can or brick hitting a floor, 75-85 dBA.");
+        public static readonly ProfilePreset JumpLanding = Pulse("Jump Landing", 85f, 80f, 0.35f, 0.60f, "Heavy landing on a hard floor, 80-90 dBA. Structure-borne: pays 0.8 of the loss of every face it crosses going down (a slab 55 dB airborne = 44 dB), all of it up or sideways.", ImpactLossScale);
+        public static readonly ProfilePreset ThrownImpact = Pulse("Thrown Object Impact", 80f, 80f, 0.25f, 0.60f, "Bottle, can or brick hitting a floor, 75-85 dBA. Structure-borne: 0.8 of the loss of faces crossed going down, full loss otherwise.", ImpactLossScale);
         public static readonly ProfilePreset DoorOpen = Pulse("Door Open", 45f, 25f, 0.60f, 0.30f, "Latch click and hinge, 40-50 dBA.");
         public static readonly ProfilePreset DoorClose = Pulse("Door Close", 60f, 50f, 0.30f, 0.40f, "Normal close, 55-65 dBA.");
-        public static readonly ProfilePreset DoorSlam = Pulse("Door Slam", 98f, 100f, 0.40f, 0.90f, "Hard slam, 90-100 dBA.");
+        public static readonly ProfilePreset DoorSlam = Pulse("Door Slam", 98f, 100f, 0.40f, 0.90f, "Hard slam, 90-100 dBA. Shakes the frame: 0.8 of the loss of faces crossed going down, full loss otherwise.", ImpactLossScale);
         public static readonly ProfilePreset GlassBreak = Pulse("Glass Break", 100f, 120f, 1.20f, 0.90f, "Bottle 90-100 dBA, a window pane up to 105 dBA.");
         public static readonly ProfilePreset Shout = Pulse("Shout", 100f, 150f, 1.00f, 1.00f, "Shouting, 90-100 dBA at 1 m.");
         public static readonly ProfilePreset Gunshot = Pulse("Gunshot", 140f, 300f, 0.50f, 1.00f, "Pistol about 160 dB peak, about 140 dBA; game-scaled, not literal.");
@@ -177,8 +194,8 @@ namespace Fixer33.Perception.Editor
         public static readonly MaterialPreset ConcreteWall = new("Brick Concrete Wall", 0.88f, 0.30f,
             "300 mm plastered brick or 200 mm concrete: STC 55-58. 30 cm = 55 dB.");
 
-        public static readonly MaterialPreset FloorSlab = new("Floor Slab", 0.86f, 0.30f,
-            "Airborne STC 55 for concrete, set about 9 dB lower because impacts (jump, thrown) also travel through the structure, which the model lacks. 30 cm = 46 dB.");
+        public static readonly MaterialPreset FloorSlab = new("Floor Slab", 0.88f, 0.30f,
+            "Airborne STC 55 for concrete, the real value. Impacts (jump, thrown, door slam) also travel through the structure: their profiles pay 0.8 of it going down (44 dB), see Material Loss Scale. 30 cm = 55 dB.");
 
         public static readonly MaterialPreset WoodenDoor = new("Wooden Door", 0.95f, 0.04f,
             "Solid-core interior door STC 25-30, hollow-core 17-20; installed with gaps about 20. 4 cm = 19 dB.");
