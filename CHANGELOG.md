@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.2.0] - 2026-12-12
 
 ### Added
 - Hearing module phase 1: shared `Faction`, `NoiseCategory`, `Stimulus`, `IStimulusSink`; `NoiseProfile` with mode, envelope (32-sample table), release, habituation, wave speed and category; wave arrival and envelope in the Burst sampler; continuous noises (attack, hold, release; `StartContinuous` / `StopContinuous` / `SetLevel`); masking and `HearingWorld.AmbientDb`; `NoiseListener` sense states, faction and category filters, habituation, `NoiseStarted` / `NoiseEnded`, stimulus sink, staggered `SampleInterval`; `HearingWorld.Now` / manual clock / `Tick()`; `NoiseEmitter.Released(NoiseRelease)`.

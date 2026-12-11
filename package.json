@@ -1,6 +1,6 @@
 {
   "name": "com.fixer33.perception",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "displayName": "Perception",
   "description": "AI perception: volumetric 3D hearing through a baked sound grid (Burst flood fill through doors, stairs and vents, muffled by materials), with vision, light and optional awareness to follow. Netcode-agnostic.",
   "unity": "6000.3",
