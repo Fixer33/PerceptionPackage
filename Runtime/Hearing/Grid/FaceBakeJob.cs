@@ -6,7 +6,9 @@ using Unity.Mathematics;
 namespace Fixer33.Perception.Hearing
 {
     /// <summary>
-    /// Turns the geometry voxels of one brick (plus the voxels of the next cells on its + sides) into sound-cell data.
+    /// Turns the geometry voxels of a box of cells (one brick in the bake, any box for dynamic obstacles at runtime; plus the voxels of the
+    /// next cells on its + sides) into sound-cell data. The bytes of a cell depend only on its own voxels and those of its + neighbours,
+    /// so any box gives the same bytes for the same voxels.
     /// <para>
     /// Each cell gets an anchor: the centre of its largest pocket of open air (the cell centre when it has no air). Sound "sits" at the
     /// anchor, so a cell split by a floor or a wall belongs to the side with more air. The loss of the face between cell A and its +
@@ -24,45 +26,50 @@ namespace Fixer33.Perception.Hearing
 
         [ReadOnly] public NativeArray<float> Fraction;
 
-        /// <summary>Region size in voxels; the region starts at the brick's minimum corner and covers at least 9 cells per axis.</summary>
+        /// <summary>Region size in voxels; the region starts at the first cell's minimum corner and covers at least <see cref="CellCount"/> + 1 cells per axis.</summary>
         public int3 RegionSize;
+
+        /// <summary>Cells measured per axis; zero = one brick (8 x 8 x 8).</summary>
+        public int3 CellCount;
 
         /// <summary>Voxels per cell edge.</summary>
         public int Subdivisions;
 
         public float DbPerUnit;
 
-        /// <summary>Output: <see cref="HearingGridData.BrickCells"/> x <see cref="HearingGridData.CellStride"/> bytes.</summary>
+        /// <summary>Output: <see cref="CellCount"/> cells (x fastest) x <see cref="HearingGridData.CellStride"/> bytes.</summary>
         public NativeArray<byte> Cells;
 
         /// <summary>[0] faces with any loss, [1] 1 when every byte is 0 (the brick is air).</summary>
         public NativeArray<int> Stats;
 
-        private const int AnchorCells = HearingGridData.BrickSize + 1;
+        private int3 _anchorDims;
 
         public void Execute()
         {
             int n = Subdivisions;
             int cellVoxels = n * n * n;
-            var anchors = new NativeArray<float3>(AnchorCells * AnchorCells * AnchorCells, Allocator.Temp, NativeArrayOptions.UninitializedMemory);
+            int3 cells = math.all(CellCount == 0) ? new int3(HearingGridData.BrickSize) : CellCount;
+            _anchorDims = cells + 1;
+            var anchors = new NativeArray<float3>(_anchorDims.x * _anchorDims.y * _anchorDims.z, Allocator.Temp, NativeArrayOptions.UninitializedMemory);
             var hasAir = new NativeArray<bool>(anchors.Length, Allocator.Temp, NativeArrayOptions.UninitializedMemory);
             var solid = new NativeArray<int>(anchors.Length, Allocator.Temp);
             var labels = new NativeArray<int>(cellVoxels, Allocator.Temp, NativeArrayOptions.UninitializedMemory);
             var stack = new NativeArray<int>(cellVoxels, Allocator.Temp, NativeArrayOptions.UninitializedMemory);
 
             // Voxels with any loss per cell: pure-air cells skip the pocket search and the face paths.
-            int edge = AnchorCells * n;
-            for (int z = 0; z < edge; z++)
-            for (int y = 0; y < edge; y++)
-            for (int x = 0; x < edge; x++)
+            int3 edge = _anchorDims * n;
+            for (int z = 0; z < edge.z; z++)
+            for (int y = 0; y < edge.y; y++)
+            for (int x = 0; x < edge.x; x++)
             {
                 if (Loss[Index(new int3(x, y, z))] != 0f)
                     solid[AnchorIndex(new int3(x, y, z) / n)]++;
             }
 
-            for (int cz = 0; cz < AnchorCells; cz++)
-            for (int cy = 0; cy < AnchorCells; cy++)
-            for (int cx = 0; cx < AnchorCells; cx++)
+            for (int cz = 0; cz < _anchorDims.z; cz++)
+            for (int cy = 0; cy < _anchorDims.y; cy++)
+            for (int cx = 0; cx < _anchorDims.x; cx++)
             {
                 var c = new int3(cx, cy, cz);
                 int index = AnchorIndex(c);
@@ -75,12 +82,12 @@ namespace Fixer33.Perception.Hearing
             bool anyByte = false;
             float paths = n * n;
 
-            for (int cz = 0; cz < HearingGridData.BrickSize; cz++)
-            for (int cy = 0; cy < HearingGridData.BrickSize; cy++)
-            for (int cx = 0; cx < HearingGridData.BrickSize; cx++)
+            for (int cz = 0; cz < cells.z; cz++)
+            for (int cy = 0; cy < cells.y; cy++)
+            for (int cx = 0; cx < cells.x; cx++)
             {
                 int3 cell = new int3(cx, cy, cz);
-                int cellIndex = (cx + cy * 8 + cz * 64) * HearingGridData.CellStride;
+                int cellIndex = (cx + cy * cells.x + cz * cells.x * cells.y) * HearingGridData.CellStride;
                 int aIndex = AnchorIndex(cell);
                 float3 a = anchors[aIndex];
                 bool aAir = hasAir[aIndex];
@@ -319,7 +326,7 @@ namespace Fixer33.Perception.Hearing
             return new int3(rest - y * n, y, z);
         }
 
-        private static int AnchorIndex(int3 cell) => cell.x + AnchorCells * (cell.y + AnchorCells * cell.z);
+        private int AnchorIndex(int3 cell) => cell.x + _anchorDims.x * (cell.y + _anchorDims.y * cell.z);
 
         private int Index(int3 voxel) => voxel.x + RegionSize.x * (voxel.y + RegionSize.y * voxel.z);
     }

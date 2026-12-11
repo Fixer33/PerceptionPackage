@@ -18,6 +18,20 @@ namespace Fixer33.Perception
 
         [SerializeField, Range(0f, 1f)] private float _sightTransmission = 0.5f;
 
+        [Tooltip("Free text: what this stands for in the real world (reference values the preset was calibrated to).")]
+        [SerializeField, TextArea(2, 5)] private string _notes;
+
+        /// <summary>Free text for the real-world reference of this material (shown in the inspector).</summary>
+        public string Notes { get => _notes; set => _notes = value; }
+
+        /// <summary>Loss in dB per metre the bake gives this material (infinity = blocking), at the grid's reference loss.</summary>
+        public float DbPerMetre(float referenceDbPerMetre = Hearing.HearingGridData.DefaultReferenceDbPerMetre) =>
+            Hearing.HearingGridData.DbPerMetre(_soundSuppression, referenceDbPerMetre);
+
+        /// <summary>Loss in dB of a wall of this material, <paramref name="thicknessMetres"/> thick (the bake gives the same at any cell size).</summary>
+        public float LossDb(float thicknessMetres, float referenceDbPerMetre = Hearing.HearingGridData.DefaultReferenceDbPerMetre) =>
+            DbPerMetre(referenceDbPerMetre) * thicknessMetres;
+
         public float SoundSuppression
         {
             get => _soundSuppression;

@@ -45,6 +45,9 @@ namespace Fixer33.Perception.Tests
         public void DestroyAll()
         {
             RemoveListeners();
+            // Edit mode: OnDisable does not run, so dynamic materials registered by a test are removed here.
+            foreach (PerceptionMaterial material in new List<PerceptionMaterial>(PerceptionMaterial.DynamicObstacles))
+                material.Unregister();
             if (World != null)
             {
                 World.ClearEvents();
@@ -79,6 +82,23 @@ namespace Fixer33.Perception.Tests
             return house;
         }
 
+        /// <summary>The test house with its own materials / door thickness / vent (see <see cref="HearingTestHouse.Options"/>); the materials of the options are destroyed after the test.</summary>
+        internal HearingTestHouse BuildHouse(Vector3 origin, HearingTestHouse.Options options)
+        {
+            foreach (PerceptionMaterialData material in new[] { options.Concrete, options.Drywall, options.Door, options.Slab })
+            {
+                if (material != null)
+                    _owned.Add(material);
+            }
+
+            HearingTestHouse house = HearingTestHouse.Build(origin, options);
+            _owned.Add(house.Root.gameObject);
+            _owned.Add(house.Concrete);
+            _owned.Add(house.Drywall);
+            _owned.Add(house.Door);
+            return house;
+        }
+
         protected void BakeAndLoad(IReadOnlyList<Bounds> volumes, float cellSize, int subdivisions, float thresholdDb)
         {
             Grid = ScriptableObject.CreateInstance<HearingGridData>();
@@ -91,7 +111,15 @@ namespace Fixer33.Perception.Tests
             World.Mode = HearingWorld.FillMode.Immediate;
             World.DefaultThresholdDb = thresholdDb;
             World.LoadGrid(Grid);
+            World.MakeCurrent(); // edit-mode tests: OnEnable does not run, emitters and listeners find the world through Instance
+            World.SetManualTime(0f); // tests never read real time
             Assert.That(World.IsReady, "the grid did not load");
+        }
+
+        /// <summary>A world with a small empty volume far from the origin: sound near the origin is outdoors, so it travels in a straight line (exact distances).</summary>
+        protected void BakeOpenAir(float thresholdDb = 20f)
+        {
+            BakeAndLoad(new[] { new Bounds(new Vector3(1000f, 0f, 1000f), new Vector3(8f, 4f, 8f)) }, 1f, 5, thresholdDb);
         }
 
         /// <summary>Releases a noise and returns what an ear at <paramref name="ear"/> hears of it (false = not heard).</summary>

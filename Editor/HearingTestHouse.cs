@@ -27,14 +27,52 @@ namespace Fixer33.Perception.Editor
         public PerceptionMaterialData Drywall;
         public PerceptionMaterialData Door;
 
-        public static HearingTestHouse Build(Vector3 origin, Transform parent = null, PerceptionMaterialData concrete = null,
-            PerceptionMaterialData drywall = null, PerceptionMaterialData door = null)
+        /// <summary>The upper floor between the storeys (the ground slab, roof, outer walls and stairs use <see cref="Concrete"/>).</summary>
+        public PerceptionMaterialData Slab;
+
+        /// <summary>Thickness of the closed door of closet C, m (the default fixture keeps 0.05).</summary>
+        public float DoorThickness = 0.05f;
+
+        /// <summary>No vent in the upper floor: room D above A is closed to the stairs side too (only the slab separates them).</summary>
+        public bool VentCapped;
+
+        /// <summary>A closed door (of <see cref="DoorThickness"/>) in the doorway between rooms A and B.</summary>
+        public bool DoorwayClosed;
+
+        /// <summary>What <see cref="Build(Vector3, Options, Transform)"/> builds the house from; null materials fall back to the default fixture's.</summary>
+        public sealed class Options
         {
+            public PerceptionMaterialData Concrete;
+            public PerceptionMaterialData Drywall;
+            public PerceptionMaterialData Door;
+
+            /// <summary>The floor between the storeys; null = <see cref="Concrete"/> as in the default fixture.</summary>
+            public PerceptionMaterialData Slab;
+
+            public float DoorThickness = 0.05f;
+            public bool CapVent;
+
+            /// <summary>Close the doorway between A and B with a door like the one of closet C (two doors in a row from A to C).</summary>
+            public bool CloseDoorway;
+        }
+
+        public static HearingTestHouse Build(Vector3 origin, Transform parent = null, PerceptionMaterialData concrete = null,
+            PerceptionMaterialData drywall = null, PerceptionMaterialData door = null) =>
+            Build(origin, new Options { Concrete = concrete, Drywall = drywall, Door = door }, parent);
+
+        public static HearingTestHouse Build(Vector3 origin, Options options, Transform parent = null)
+        {
+            options ??= new Options();
+            PerceptionMaterialData concrete = options.Concrete != null ? options.Concrete : PerceptionMaterialData.Create(0.9f, "Concrete");
             var house = new HearingTestHouse
             {
-                Concrete = concrete != null ? concrete : PerceptionMaterialData.Create(0.9f, "Concrete"),
-                Drywall = drywall != null ? drywall : PerceptionMaterialData.Create(0.85f, "Drywall"),
-                Door = door != null ? door : PerceptionMaterialData.Create(0.9f, "Door"),
+                Concrete = concrete,
+                Drywall = options.Drywall != null ? options.Drywall : PerceptionMaterialData.Create(0.85f, "Drywall"),
+                Door = options.Door != null ? options.Door : PerceptionMaterialData.Create(0.9f, "Door"),
+                Slab = options.Slab != null ? options.Slab : concrete,
+                DoorThickness = options.DoorThickness,
+                VentCapped = options.CapVent,
+                DoorwayClosed = options.CloseDoorway,
             };
             house.BuildAt(origin, parent);
             return house;
@@ -57,11 +95,10 @@ namespace Fixer33.Perception.Editor
 
             // Upper floor slab with a stair hole (x 6..8, z -5..-1) and a vent (x -8.6..-8, z -4.6..-4).
             float slabY = h1 - SlabThickness * 0.5f;
-            SlabWithHoles("Upper Floor", slabY, new[]
-            {
-                new Rect(6f, -5f, 2f, 4f),       // stairs
-                new Rect(-8.6f, -4.6f, 0.6f, 0.6f), // vent
-            });
+            var holes = new List<Rect> { new(6f, -5f, 2f, 4f) }; // stairs
+            if (!VentCapped)
+                holes.Add(new Rect(-8.6f, -4.6f, 0.6f, 0.6f)); // vent
+            SlabWithHoles("Upper Floor", slabY, holes);
 
             // Outer walls.
             Box("Wall North", new Vector3(0, roof * 0.5f, hz - OuterWall * 0.5f), new Vector3(Width, roof, OuterWall), Concrete);
@@ -73,10 +110,13 @@ namespace Fixer33.Perception.Editor
             float groundH = h1 - SlabThickness;
             WallAlongZ("Wall A-B", 0f, 0f, groundH, -hz, hz, new Vector2(-3.5f, -2.5f), 2.1f, Drywall);
 
+            if (DoorwayClosed)
+                Box("Door A-B (closed)", new Vector3(0f, 1.05f, -3f), new Vector3(DoorThickness, 2.1f, 1f), Door);
+
             // Closet C: wall z = 2 from x 4 to 10 with a closed door at x 6..7.
             WallAlongX("Wall B-C", 2f, 0f, groundH, 4f, hx, new Vector2(6f, 7f), 2.1f, Drywall);
             WallAlongZ("Wall B-C side", 4f, 0f, groundH, 2f, hz, null, 0f, Drywall);
-            Box("Door C (closed)", new Vector3(6.5f, 1.05f, 2f), new Vector3(1f, 2.1f, 0.05f), Door);
+            Box("Door C (closed)", new Vector3(6.5f, 1.05f, 2f), new Vector3(1f, 2.1f, DoorThickness), Door);
 
             // Upper floor: solid wall x = 0 between D and E.
             WallAlongZ("Wall D-E", 0f, h1, roof - h1, -hz, hz, null, 0f, Drywall);
@@ -115,7 +155,7 @@ namespace Fixer33.Perception.Editor
             return go;
         }
 
-        private void SlabWithHoles(string name, float centerY, Rect[] holes)
+        private void SlabWithHoles(string name, float centerY, List<Rect> holes)
         {
             // Split the slab into strips along x at every hole edge, then cut each strip along z.
             var xs = new List<float> { -Width * 0.5f, Width * 0.5f };
@@ -156,7 +196,7 @@ namespace Fixer33.Perception.Editor
                     if (isHole || z1 - z0 < 0.001f)
                         continue;
 
-                    Box($"{name} {i}-{j}", new Vector3(mid, centerY, zMid), new Vector3(x1 - x0, SlabThickness, z1 - z0), Concrete);
+                    Box($"{name} {i}-{j}", new Vector3(mid, centerY, zMid), new Vector3(x1 - x0, SlabThickness, z1 - z0), Slab);
                 }
             }
         }

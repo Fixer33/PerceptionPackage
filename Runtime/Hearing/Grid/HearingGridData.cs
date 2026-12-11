@@ -50,7 +50,7 @@ namespace Fixer33.Perception.Hearing
         [SerializeField, Range(0f, 1f)] private float _defaultSuppression = 0.9f;
 
         [Tooltip("Loss per metre of material at suppression 0.5. Suppression s gives Reference * s / (1 - s): 0.9 = 9x, 0.97 = 32x.")]
-        [SerializeField, Min(0.1f)] private float _referenceDbPerMetre = 25f;
+        [SerializeField, Min(0.1f)] private float _referenceDbPerMetre = DefaultReferenceDbPerMetre;
 
         [Tooltip("Resolution of one stored loss step in dB. 254 steps are the most a face can hold (0.5 dB = up to 127 dB).")]
         [SerializeField, Range(0.1f, 2f)] private float _dbPerUnit = 0.5f;
@@ -71,6 +71,16 @@ namespace Fixer33.Perception.Hearing
         [SerializeField] private int _closedFaces;
         [SerializeField] private int _bakeVersion;
 
+        [Header("Baked settings (the values the stored data was baked with; the runtime re-measure uses these, never the live fields above)")]
+        [SerializeField] private bool _hasBakedSettings;
+        [SerializeField] private int _bakedBakeLayers;
+        [SerializeField] private float _bakedDefaultSuppression;
+        [SerializeField] private float _bakedReferenceDbPerMetre;
+        [SerializeField] private float _bakedDbPerUnit;
+        [SerializeField] private int _bakedSubSamples;
+
+        private bool _warnedLegacy;
+
         public float CellSize { get => _cellSize; set => _cellSize = Mathf.Max(0.1f, value); }
         public int GeometrySubdivisions { get => _geometrySubdivisions; set => _geometrySubdivisions = Mathf.Clamp(value, 1, 16); }
         public float GeometryCellSize => _cellSize / _geometrySubdivisions;
@@ -79,6 +89,57 @@ namespace Fixer33.Perception.Hearing
         public float ReferenceDbPerMetre { get => _referenceDbPerMetre; set => _referenceDbPerMetre = Mathf.Max(0.1f, value); }
         public float DbPerUnit { get => _dbPerUnit; set => _dbPerUnit = Mathf.Clamp(value, 0.1f, 2f); }
         public int SubSamples { get => _subSamples; set => _subSamples = Mathf.Clamp(value, 1, 4); }
+
+        /// <summary>The settings that decide what a voxel measures (everything but cell size, subdivisions and origin, which have their own Baked values).</summary>
+        public readonly struct BakeSettings
+        {
+            public readonly int Layers;
+            public readonly float DefaultSuppression;
+            public readonly float ReferenceDbPerMetre;
+            public readonly float DbPerUnit;
+            public readonly int SubSamples;
+
+            public BakeSettings(int layers, float defaultSuppression, float referenceDbPerMetre, float dbPerUnit, int subSamples)
+            {
+                Layers = layers;
+                DefaultSuppression = defaultSuppression;
+                ReferenceDbPerMetre = referenceDbPerMetre;
+                DbPerUnit = dbPerUnit;
+                SubSamples = Mathf.Clamp(subSamples, 1, 4);
+            }
+
+            /// <summary>Loss per metre (dB) of a material with suppression <paramref name="suppression"/>; infinity at 1.</summary>
+            public float DbPerMetre(float suppression) => HearingGridData.DbPerMetre(suppression, ReferenceDbPerMetre);
+        }
+
+        /// <summary>The live asset fields: what a bake started now would use.</summary>
+        public BakeSettings LiveSettings => new(_bakeLayers.value, _defaultSuppression, _referenceDbPerMetre, _dbPerUnit, _subSamples);
+
+        /// <summary>False for assets baked before the settings were recorded (they fall back to the live fields).</summary>
+        public bool HasBakedSettings => _hasBakedSettings;
+
+        /// <summary>
+        /// The settings recorded at bake time: what the runtime re-measure (dynamic obstacles) and the editor view must use, so a settings
+        /// change after the bake cannot make them disagree with the stored bytes. Assets baked before they were recorded use the live
+        /// fields, with a one-time warning (rebake to fix).
+        /// </summary>
+        public BakeSettings BakedSettings
+        {
+            get
+            {
+                if (_hasBakedSettings)
+                    return new BakeSettings(_bakedBakeLayers, _bakedDefaultSuppression, _bakedReferenceDbPerMetre, _bakedDbPerUnit, _bakedSubSamples);
+                if (IsBaked && !_warnedLegacy)
+                {
+                    _warnedLegacy = true;
+                    Debug.LogWarning($"[Perception] '{name}' was baked before its bake settings were recorded: runtime measurements use the live settings. Rebake it.", this);
+                }
+
+                return LiveSettings;
+            }
+        }
+
+        public float BakedDbPerUnit => BakedSettings.DbPerUnit;
 
         /// <summary>World position of the minimum corner of cell (0, 0, 0).</summary>
         public Vector3 Origin => _origin;
@@ -103,12 +164,21 @@ namespace Fixer33.Perception.Hearing
         public long MemoryBytes => (_brickMap?.Length ?? 0) * 4L + (_cells?.Length ?? 0) + (_boundaryCells?.Length ?? 0) * 4L + (_boundaryLoss?.Length ?? 0);
 
         /// <summary>Loss per metre (dB) of a material with suppression <paramref name="suppression"/>; infinity at 1.</summary>
-        public float DbPerMetre(float suppression)
+        public float DbPerMetre(float suppression) => DbPerMetre(suppression, _referenceDbPerMetre);
+
+        /// <summary>Reference loss per metre at suppression 0.5 (the default of every grid asset).</summary>
+        public const float DefaultReferenceDbPerMetre = 25f;
+
+        /// <summary>
+        /// The one formula of the bake: suppression <c>s</c> gives <c>reference * s / (1 - s)</c> dB per metre, infinity from 0.999 up
+        /// (blocking). The material inspector uses it too, so what it shows is what the bake stores.
+        /// </summary>
+        public static float DbPerMetre(float suppression, float referenceDbPerMetre)
         {
             if (suppression >= 0.999f)
                 return float.PositiveInfinity;
             suppression = Mathf.Clamp01(suppression);
-            return _referenceDbPerMetre * suppression / (1f - suppression);
+            return referenceDbPerMetre * suppression / (1f - suppression);
         }
 
         /// <summary>
@@ -134,6 +204,12 @@ namespace Fixer33.Perception.Hearing
             _brickDims = brickDims;
             _bakedCellSize = _cellSize;
             _bakedSubdivisions = _geometrySubdivisions;
+            _hasBakedSettings = true;
+            _bakedBakeLayers = _bakeLayers.value;
+            _bakedDefaultSuppression = _defaultSuppression;
+            _bakedReferenceDbPerMetre = _referenceDbPerMetre;
+            _bakedDbPerUnit = _dbPerUnit;
+            _bakedSubSamples = _subSamples;
             _brickMap = brickMap;
             _cells = cells;
             _bakeSeconds = bakeSeconds;
@@ -146,6 +222,7 @@ namespace Fixer33.Perception.Hearing
             SetBoundary(System.Array.Empty<int>(), System.Array.Empty<byte>());
             SetBaked(Vector3.zero, Vector3Int.zero, System.Array.Empty<int>(), System.Array.Empty<byte>(), 0f, 0);
             _bakedCellSize = 0f;
+            _hasBakedSettings = false;
         }
 
         /// <summary>Brick slot of a cell: <see cref="BrickOutside"/> outside the grid or every volume, <see cref="BrickAir"/>, or the slot.</summary>

@@ -30,6 +30,11 @@ namespace Fixer33.Perception.Hearing
         /// <summary>Per mask slot cell: index in <see cref="VolumeBoundary.Cells"/>, -1 when not a boundary cell.</summary>
         public NativeArray<int> BoundaryOf;
 
+        /// <summary>Mask slots in use; the arrays hold <see cref="Capacity"/> (the rest is the spare pool dynamic obstacle stamps take from).</summary>
+        public int UsedSlots;
+
+        public int Capacity;
+
         public bool IsCreated => BrickSlots.IsCreated;
 
         /// <summary>Bit (26 + k) for straight move k = -X, +X, -Y, +Y, -Z, +Z; and the move bit of each straight move.</summary>
@@ -47,7 +52,8 @@ namespace Fixer33.Perception.Hearing
             return i < 13 ? i : i - 1;
         }
 
-        public static MoveTable Build(in HearingGridView grid, in VolumeBoundary boundary)
+        /// <param name="spareSlots">Extra mask slots allocated for runtime stamps (design 6.7).</param>
+        public static MoveTable Build(in HearingGridView grid, in VolumeBoundary boundary, int spareSlots = 0)
         {
             int bricks = grid.BrickMap.Length;
             var slots = new NativeArray<int>(math.max(1, bricks), Allocator.Persistent);
@@ -81,11 +87,14 @@ namespace Fixer33.Perception.Hearing
                 slots[brick] = needs ? count++ : FreeBrick;
             }
 
+            int capacity = math.max(1, count + math.max(0, spareSlots));
             var table = new MoveTable
             {
                 BrickSlots = slots,
-                Masks = new NativeArray<uint>(math.max(1, count) * HearingGridData.BrickCells, Allocator.Persistent, NativeArrayOptions.UninitializedMemory),
-                BoundaryOf = new NativeArray<int>(math.max(1, count) * HearingGridData.BrickCells, Allocator.Persistent, NativeArrayOptions.UninitializedMemory),
+                Masks = new NativeArray<uint>(capacity * HearingGridData.BrickCells, Allocator.Persistent, NativeArrayOptions.UninitializedMemory),
+                BoundaryOf = new NativeArray<int>(capacity * HearingGridData.BrickCells, Allocator.Persistent, NativeArrayOptions.UninitializedMemory),
+                UsedSlots = count,
+                Capacity = capacity,
             };
 
             // Per cell: which of its three + faces are free (bits 0-2) and passable (bits 3-5); then the masks from those bits.
@@ -134,38 +143,59 @@ namespace Fixer33.Perception.Hearing
                 for (int local = 0; local < HearingGridData.BrickCells; local++)
                 {
                     int3 cell = min + new int3(local & 7, (local >> 3) & 7, local >> 6);
-                    int bits = 0;
-                    if (!Grid.IsOutside(cell))
-                    {
-                        for (int axis = 0; axis < 3; axis++)
-                        {
-                            int3 up = cell;
-                            up[axis] += 1;
-                            if (Grid.IsOutside(up))
-                                continue;
-                            byte face = Grid.Read(cell, axis);
-                            if (face == 0)
-                                bits |= 1 << axis;
-                            if (face != HearingGridData.Blocking)
-                                bits |= 8 << axis;
-                        }
-                    }
-
-                    Bits[slot * HearingGridData.BrickCells + local] = (byte)bits;
+                    Bits[slot * HearingGridData.BrickCells + local] = (byte)FaceBitsAt(Grid, cell);
                 }
             }
         }
 
-        [BurstCompile(CompileSynchronously = true)]
-        private struct MaskJob : IJobParallelFor
+        /// <summary>
+        /// Face bits of a cell (the lower cell of its three + faces): bits 0-2 the face is free (no loss), bits 3-5 it is passable
+        /// (not blocking). 0 for outside cells and faces to an outside cell. Read straight from the grid.
+        /// </summary>
+        public static int FaceBitsAt(in HearingGridView grid, int3 cell)
+        {
+            int bits = 0;
+            if (grid.IsOutside(cell))
+                return 0;
+
+            for (int axis = 0; axis < 3; axis++)
+            {
+                int3 up = cell;
+                up[axis] += 1;
+                if (grid.IsOutside(up))
+                    continue;
+                byte face = grid.Read(cell, axis);
+                if (face == 0)
+                    bits |= 1 << axis;
+                if (face != HearingGridData.Blocking)
+                    bits |= 8 << axis;
+            }
+
+            return bits;
+        }
+
+        /// <summary>Source of a lower cell's face bits for <see cref="MaskFor{T}"/>.</summary>
+        public interface IFaceBits
+        {
+            int Get(int3 lower);
+        }
+
+        /// <summary>Face bits read straight from the grid (runtime stamps; same result as the table built at load).</summary>
+        public struct GridFaceBits : IFaceBits
         {
             public HearingGridView Grid;
-            [ReadOnly] public NativeArray<int> BrickSlots;
-            [ReadOnly] public NativeArray<byte> Bits;
-            [NativeDisableParallelForRestriction] public NativeArray<uint> Masks;
 
-            /// <summary>Face bits of a lower cell: free brick = all free, outside / off the grid = closed.</summary>
-            private int FaceBits(int3 lower)
+            public int Get(int3 lower) => Grid.InBounds(lower) ? FaceBitsAt(Grid, lower) : 0;
+        }
+
+        /// <summary>Face bits from the per-slot table built at load: free brick = all free, outside / off the grid = closed.</summary>
+        private struct TableFaceBits : IFaceBits
+        {
+            public HearingGridView Grid;
+            public NativeArray<int> BrickSlots;
+            public NativeArray<byte> Bits;
+
+            public int Get(int3 lower)
             {
                 if (!Grid.InBounds(lower))
                     return 0;
@@ -176,6 +206,80 @@ namespace Fixer33.Perception.Hearing
                     return 0;
                 return Bits[slot * HearingGridData.BrickCells + HearingGridView.LocalIndex(lower)];
             }
+        }
+
+        /// <summary>
+        /// The move mask of one cell. It depends on the faces whose lower cell is within one cell of it (straight moves: its own and the
+        /// minus-side neighbours'; diagonal moves: every face they cut past), so after faces change, the masks of those cells grown by
+        /// one are recomputed.
+        /// </summary>
+        public static uint MaskFor<T>(in HearingGridView grid, int3 cell, ref T faces) where T : struct, IFaceBits
+        {
+            if (grid.IsOutside(cell))
+                return 0;
+
+            uint mask = 0;
+            for (int i = 0; i < 27; i++)
+            {
+                if (i == 13)
+                    continue;
+                int3 d = new int3(i % 3 - 1, i / 3 % 3 - 1, i / 9 - 1);
+                int bit = i < 13 ? i : i - 1;
+                int kind = math.abs(d.x) + math.abs(d.y) + math.abs(d.z);
+                if (kind == 1)
+                {
+                    int axis = d.x != 0 ? 0 : (d.y != 0 ? 1 : 2);
+                    int3 lower = d[axis] > 0 ? cell : cell + d;
+                    int bits = faces.Get(lower);
+                    if ((bits & (8 << axis)) == 0)
+                        continue; // blocked
+                    mask |= 1u << bit;
+                    if ((bits & (1 << axis)) == 0)
+                        mask |= 1u << (26 + axis * 2 + (d[axis] > 0 ? 1 : 0));
+                }
+                else if (DiagonalFree(cell, d, ref faces))
+                {
+                    mask |= 1u << bit;
+                }
+            }
+
+            return mask;
+        }
+
+        /// <summary>Every face the diagonal move cuts past is free (the same faces as <see cref="HearingGridView.MoveLoss"/>).</summary>
+        private static bool DiagonalFree<T>(int3 cell, int3 offset, ref T faces) where T : struct, IFaceBits
+        {
+            int full = (offset.x != 0 ? 1 : 0) | (offset.y != 0 ? 2 : 0) | (offset.z != 0 ? 4 : 0);
+            for (int m = 0; m < full; m++)
+            {
+                if ((m & full) != m)
+                    continue;
+
+                int3 corner = cell + new int3((m & 1) != 0 ? offset.x : 0, (m & 2) != 0 ? offset.y : 0, (m & 4) != 0 ? offset.z : 0);
+                for (int axis = 0; axis < 3; axis++)
+                {
+                    int bit = 1 << axis;
+                    if ((full & bit) == 0 || (m & bit) != 0)
+                        continue;
+
+                    int3 lower = corner;
+                    if (offset[axis] < 0)
+                        lower[axis] -= 1;
+                    if ((faces.Get(lower) & (1 << axis)) == 0)
+                        return false;
+                }
+            }
+
+            return true;
+        }
+
+        [BurstCompile(CompileSynchronously = true)]
+        private struct MaskJob : IJobParallelFor
+        {
+            public HearingGridView Grid;
+            [ReadOnly] public NativeArray<int> BrickSlots;
+            [ReadOnly] public NativeArray<byte> Bits;
+            [NativeDisableParallelForRestriction] public NativeArray<uint> Masks;
 
             public void Execute(int brick)
             {
@@ -183,67 +287,13 @@ namespace Fixer33.Perception.Hearing
                 if (slot < 0)
                     return;
 
+                var faces = new TableFaceBits { Grid = Grid, BrickSlots = BrickSlots, Bits = Bits };
                 int3 min = BrickMin(brick, Grid.BrickDims);
                 for (int local = 0; local < HearingGridData.BrickCells; local++)
                 {
                     int3 cell = min + new int3(local & 7, (local >> 3) & 7, local >> 6);
-                    uint mask = 0;
-                    if (!Grid.IsOutside(cell))
-                    {
-                        for (int i = 0; i < 27; i++)
-                        {
-                            if (i == 13)
-                                continue;
-                            int3 d = new int3(i % 3 - 1, i / 3 % 3 - 1, i / 9 - 1);
-                            int bit = i < 13 ? i : i - 1;
-                            int kind = math.abs(d.x) + math.abs(d.y) + math.abs(d.z);
-                            if (kind == 1)
-                            {
-                                int axis = d.x != 0 ? 0 : (d.y != 0 ? 1 : 2);
-                                int3 lower = d[axis] > 0 ? cell : cell + d;
-                                int bits = FaceBits(lower);
-                                if ((bits & (8 << axis)) == 0)
-                                    continue; // blocked
-                                mask |= 1u << bit;
-                                if ((bits & (1 << axis)) == 0)
-                                    mask |= 1u << (26 + axis * 2 + (d[axis] > 0 ? 1 : 0));
-                            }
-                            else if (DiagonalFree(cell, d))
-                            {
-                                mask |= 1u << bit;
-                            }
-                        }
-                    }
-
-                    Masks[slot * HearingGridData.BrickCells + local] = mask;
+                    Masks[slot * HearingGridData.BrickCells + local] = MaskFor(Grid, cell, ref faces);
                 }
-            }
-
-            /// <summary>Every face the diagonal move cuts past is free (the same faces as <see cref="HearingGridView.MoveLoss"/>).</summary>
-            private bool DiagonalFree(int3 cell, int3 offset)
-            {
-                int full = (offset.x != 0 ? 1 : 0) | (offset.y != 0 ? 2 : 0) | (offset.z != 0 ? 4 : 0);
-                for (int m = 0; m < full; m++)
-                {
-                    if ((m & full) != m)
-                        continue;
-
-                    int3 corner = cell + new int3((m & 1) != 0 ? offset.x : 0, (m & 2) != 0 ? offset.y : 0, (m & 4) != 0 ? offset.z : 0);
-                    for (int axis = 0; axis < 3; axis++)
-                    {
-                        int bit = 1 << axis;
-                        if ((full & bit) == 0 || (m & bit) != 0)
-                            continue;
-
-                        int3 lower = corner;
-                        if (offset[axis] < 0)
-                            lower[axis] -= 1;
-                        if ((FaceBits(lower) & (1 << axis)) == 0)
-                            return false;
-                    }
-                }
-
-                return true;
             }
         }
 

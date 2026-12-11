@@ -12,8 +12,8 @@ namespace Fixer33.Perception.Editor
 {
     /// <summary>
     /// Draws the hearing grid in the Scene view while the Perception Grid overlay is shown: geometry voxels (rasterized live inside the
-    /// clip box, exactly as the bake sees them), baked sound-cell faces that take loss, and in Play Mode the last noise's field. Hovering
-    /// shows what is under the mouse.
+    /// clip box, exactly as the bake sees them), sound-cell faces that take loss (in Play Mode the runtime grid of the HearingWorld, with
+    /// dynamic obstacles stamped; otherwise the baked asset), and in Play Mode the last noise's field. Hovering shows what is under the mouse.
     /// </summary>
     [InitializeOnLoad]
     internal static class PerceptionGridView
@@ -38,6 +38,9 @@ namespace Fixer33.Perception.Editor
         private static int _fieldEventId = -1;
         private static double _fieldBuiltAt;
         private static GUIStyle _labelStyle;
+
+        /// <summary>Play Mode: the world whose runtime grid (dynamic obstacles stamped) the faces and hover info show; null = the asset.</summary>
+        private static HearingWorld _runtime;
 
         /// <summary>Grid picked in the overlay; null = the scene's HearingWorld grid.</summary>
         public static HearingGridData Grid;
@@ -99,8 +102,13 @@ namespace Fixer33.Perception.Editor
             if (e.type != EventType.Repaint)
                 return;
 
+            HearingWorld world = HearingWorld.Instance;
+            _runtime = Application.isPlaying && world != null && world.IsReady && world.Grid == grid ? world : null;
             int key = Key(grid, settings);
-            if (key != _builtKey && GUIUtility.hotControl == 0)
+            if (_runtime != null)
+                key = System.HashCode.Combine(key, _runtime.GridVersion);
+            // Never wait for a stamp job: rebuild once it is done.
+            if (key != _builtKey && GUIUtility.hotControl == 0 && (_runtime == null || !_runtime.IsStamping))
                 Rebuild(grid, settings, key);
             UpdateField(grid, settings);
 
@@ -191,7 +199,7 @@ namespace Fixer33.Perception.Editor
             }
 
             _voxelizer ??= new GeometryVoxelizer();
-            _voxelizer.Rasterize(grid, origin, size, min, regionSize, true);
+            _voxelizer.Rasterize(grid.BakedSettings, origin, size, min, regionSize, true);
             _voxelOrigin = origin;
             _voxelSize = size;
             _voxelsValid = true;
@@ -269,10 +277,10 @@ namespace Fixer33.Perception.Editor
             db = 0f;
             Vector3Int upper = lower;
             upper[axis] += 1;
-            if (grid.IsOutsideCell(lower) || grid.IsOutsideCell(upper))
+            if (IsOutside(grid, lower) || IsOutside(grid, upper))
                 return false;
 
-            byte face = grid.ReadCell(lower, axis);
+            byte face = ReadByte(grid, lower, axis);
             if (face == 0)
                 return false;
             if (face == HearingGridData.Blocking)
@@ -281,7 +289,7 @@ namespace Fixer33.Perception.Editor
                 return settings.ShowBlockingFaces;
             }
 
-            db = face * grid.DbPerUnit;
+            db = face * grid.BakedDbPerUnit;
             return db >= settings.MinFaceDb && db <= settings.MaxFaceDb;
         }
 
@@ -301,6 +309,8 @@ namespace Fixer33.Perception.Editor
                 return;
             if (!noise.TryComplete())
                 return; // draw it once its fill is done; never wait for it here
+            if (!noise.HasOwnField)
+                return; // heard through listener fields only (design 6.8): nothing of its own to draw
 
             _fieldEventId = noise.Id;
             _fieldBuiltAt = EditorApplication.timeSinceStartup;
@@ -403,22 +413,39 @@ namespace Fixer33.Perception.Editor
         private static string CellInfo(HearingGridData grid, Vector3Int cell)
         {
             int slot = grid.BrickSlot(cell);
-            if (grid.IsOutsideCell(cell))
+            if (IsOutside(grid, cell))
                 return $"Cell {cell}: outside every volume (open air, straight-line hearing)";
 
             var text = new StringBuilder();
-            text.Append($"Cell {cell} ({grid.BakedCellSize:0.##} m){(slot == HearingGridData.BrickAir ? ", air brick" : "")}, filled {grid.ReadCell(cell, HearingGridData.FillByte) / 2.54f:F0}%\n");
+            text.Append($"Cell {cell} ({grid.BakedCellSize:0.##} m){(slot == HearingGridData.BrickAir ? ", air brick" : "")}, filled {ReadByte(grid, cell, HearingGridData.FillByte) / 2.54f:F0}%\n");
             for (int axis = 0; axis < 3; axis++)
             {
                 text.Append(axis == 0 ? "Faces " : "  ");
-                text.Append($"+{"XYZ"[axis]} {Db(FaceDb(grid, grid.FaceBetween(cell, axis, 1)))}, ");
-                text.Append($"-{"XYZ"[axis]} {Db(FaceDb(grid, grid.FaceBetween(cell, axis, -1)))}");
+                text.Append($"+{"XYZ"[axis]} {Db(FaceDb(grid, FaceBetween(grid, cell, axis, 1)))}, ");
+                text.Append($"-{"XYZ"[axis]} {Db(FaceDb(grid, FaceBetween(grid, cell, axis, -1)))}");
             }
 
             return text.ToString();
         }
 
-        private static float FaceDb(HearingGridData grid, byte face) => face == HearingGridData.Blocking ? float.PositiveInfinity : face * grid.DbPerUnit;
+        private static bool IsOutside(HearingGridData grid, Vector3Int cell) =>
+            _runtime != null ? _runtime.IsOutsideCell(new int3(cell.x, cell.y, cell.z)) : grid.IsOutsideCell(cell);
+
+        /// <summary>A stored byte: the runtime grid in Play Mode (the asset while a stamp job is writing it), else the asset.</summary>
+        private static byte ReadByte(HearingGridData grid, Vector3Int cell, int index) =>
+            _runtime != null && _runtime.TryReadCell(new int3(cell.x, cell.y, cell.z), index, out byte value) ? value : grid.ReadCell(cell, index);
+
+        private static byte FaceBetween(HearingGridData grid, Vector3Int cell, int axis, int sign)
+        {
+            Vector3Int step = Vector3Int.zero;
+            step[axis] = 1;
+            Vector3Int lower = sign > 0 ? cell : cell - step;
+            if (IsOutside(grid, lower) || IsOutside(grid, lower + step))
+                return HearingGridData.Blocking;
+            return ReadByte(grid, lower, axis);
+        }
+
+        private static float FaceDb(HearingGridData grid, byte face) => face == HearingGridData.Blocking ? float.PositiveInfinity : face * grid.BakedDbPerUnit;
 
         private static string Db(float db) => float.IsPositiveInfinity(db) ? "blocked" : db <= 0f ? "open" : $"{db:0.#} dB";
 
@@ -512,7 +539,7 @@ namespace Fixer33.Perception.Editor
         {
             if (material == null)
                 return new Color32(165, 165, 165, 255);
-            if (float.IsPositiveInfinity(grid.DbPerMetre(material.SoundSuppression)))
+            if (float.IsPositiveInfinity(grid.BakedSettings.DbPerMetre(material.SoundSuppression)))
                 return new Color32(45, 45, 55, 255);
 
             uint hash = 2166136261;

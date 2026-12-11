@@ -41,10 +41,10 @@ namespace Fixer33.Perception.Hearing
 
         /// <summary>
         /// Rasterizes the voxels <paramref name="regionMin"/> .. <paramref name="regionMin"/> + <paramref name="regionSize"/> (indices on the
-        /// geometry grid of <paramref name="data"/>, measured from <paramref name="origin"/>). Returns false when no collider touches the region
+        /// geometry grid, with <paramref name="settings"/>, measured from <paramref name="origin"/>). Returns false when no collider touches the region
         /// (all air; the buffers are cleared anyway).
         /// </summary>
-        public bool Rasterize(HearingGridData data, Vector3 origin, float voxelSize, Vector3Int regionMin, Vector3Int regionSize, bool materials)
+        public bool Rasterize(in HearingGridData.BakeSettings settings, Vector3 origin, float voxelSize, Vector3Int regionMin, Vector3Int regionSize, bool materials)
         {
             RegionMin = regionMin;
             RegionSize = regionSize;
@@ -56,7 +56,7 @@ namespace Fixer33.Perception.Hearing
 
             Vector3 min = origin + (Vector3)regionMin * voxelSize;
             Vector3 size = (Vector3)regionSize * voxelSize;
-            int hitCount = Overlap(min + size * 0.5f, size * 0.5f, data.BakeLayers.value);
+            int hitCount = Overlap(min + size * 0.5f, size * 0.5f, settings.Layers);
             CollidersLastRun = 0;
 
             for (int i = 0; i < hitCount; i++)
@@ -70,15 +70,52 @@ namespace Fixer33.Perception.Hearing
                     continue;
 
                 PerceptionMaterialData materialData = perception != null ? perception.Data : null;
-                float suppression = materialData != null ? materialData.SoundSuppression : data.DefaultSuppression;
-                float perVoxel = data.DbPerMetre(suppression) * voxelSize;
+                float suppression = materialData != null ? materialData.SoundSuppression : settings.DefaultSuppression;
+                float perVoxel = settings.DbPerMetre(suppression) * voxelSize;
                 ushort materialId = materials ? PaletteIndex(materialData) : (ushort)0;
 
                 CollidersLastRun++;
-                RasterizeCollider(collider, origin, voxelSize, perVoxel, materialId, Mathf.Clamp(data.SubSamples, 1, 4), materials);
+                RasterizeCollider(collider, origin, voxelSize, perVoxel, materialId, settings.SubSamples, materials);
             }
 
             return CollidersLastRun > 0;
+        }
+
+        /// <summary>Sets the region and clears it (all air), without rasterizing anything: callers fill it (cached voxels, <see cref="RasterizeColliders"/>).</summary>
+        public void Prepare(Vector3Int regionMin, Vector3Int regionSize)
+        {
+            RegionMin = regionMin;
+            RegionSize = regionSize;
+            int count = VoxelCount;
+            EnsureCapacity(count, false);
+            new ClearJob { A = Loss, B = Fraction, Count = count }.Run();
+            CollidersLastRun = 0;
+        }
+
+        /// <summary>
+        /// Overlays the given colliders on the current region (set by <see cref="Rasterize"/> or <see cref="Prepare"/>) without clearing it:
+        /// any layer, dynamic materials included (runtime obstacles, design 6.7). Voxel writes take the max, so the order of passes does
+        /// not matter and the result equals a bake with these colliders static. Returns how many colliders touched the region.
+        /// </summary>
+        public int RasterizeColliders(in HearingGridData.BakeSettings settings, Vector3 origin, float voxelSize, IReadOnlyList<Collider> colliders)
+        {
+            int touched = 0;
+            for (int i = 0; i < colliders.Count; i++)
+            {
+                Collider collider = colliders[i];
+                if (collider == null || !collider.enabled || !collider.gameObject.activeInHierarchy)
+                    continue;
+
+                PerceptionMaterial perception = PerceptionMaterial.Find(collider);
+                PerceptionMaterialData materialData = perception != null ? perception.Data : null;
+                float suppression = materialData != null ? materialData.SoundSuppression : settings.DefaultSuppression;
+                float perVoxel = settings.DbPerMetre(suppression) * voxelSize;
+                touched++;
+                RasterizeCollider(collider, origin, voxelSize, perVoxel, 0, settings.SubSamples, false);
+            }
+
+            CollidersLastRun += touched;
+            return touched;
         }
 
         private void RasterizeCollider(Collider collider, Vector3 origin, float voxelSize, float perVoxel, ushort materialId, int subSamples, bool materials)
@@ -91,11 +128,11 @@ namespace Fixer33.Perception.Hearing
             if (lo.x >= hi.x || lo.y >= hi.y || lo.z >= hi.z)
                 return;
 
-            Shape shape = Shape.From(collider);
             float voxelVolume = voxelSize * voxelSize * voxelSize;
             bool blocking = float.IsPositiveInfinity(perVoxel);
 
-            if (shape.Kind == ShapeKind.Mesh)
+            bool analytic = VoxelShape.TryFrom(collider, bounds, out VoxelShape shape);
+            if (!analytic && collider is MeshCollider { convex: false })
             {
                 RasterizeMesh(collider, origin, voxelSize, perVoxel, materialId, lo, hi, materials);
                 return;
@@ -106,18 +143,9 @@ namespace Fixer33.Perception.Hearing
             for (int x = lo.x; x < hi.x; x++)
             {
                 Vector3 voxelMin = origin + (Vector3)(RegionMin + new Vector3Int(x, y, z)) * voxelSize;
-                float fraction;
-                if (shape.Kind == ShapeKind.AxisAlignedBox)
-                {
-                    Vector3 a = Vector3.Max(bounds.min, voxelMin);
-                    Vector3 b = Vector3.Min(bounds.max, voxelMin + Vector3.one * voxelSize);
-                    Vector3 d = Vector3.Max(b - a, Vector3.zero);
-                    fraction = Mathf.Clamp01(d.x * d.y * d.z / voxelVolume);
-                }
-                else
-                {
-                    fraction = SampleFraction(shape, voxelMin, voxelSize, subSamples);
-                }
+                float fraction = analytic
+                    ? shape.Coverage(voxelMin, voxelSize, voxelVolume, subSamples)
+                    : SampleConvex(collider, voxelMin, voxelSize, subSamples);
 
                 if (fraction <= 0f)
                     continue;
@@ -201,7 +229,8 @@ namespace Fixer33.Perception.Hearing
             }
         }
 
-        private static float SampleFraction(in Shape shape, Vector3 voxelMin, float voxelSize, int n)
+        /// <summary>Convex mesh (and any collider that is not a box, sphere or capsule): points inside it, by <see cref="Collider.ClosestPoint"/>.</summary>
+        private static float SampleConvex(Collider collider, Vector3 voxelMin, float voxelSize, int n)
         {
             float step = voxelSize / n;
             int inside = 0;
@@ -210,7 +239,7 @@ namespace Fixer33.Perception.Hearing
             for (int x = 0; x < n; x++)
             {
                 Vector3 p = voxelMin + new Vector3(x + 0.5f, y + 0.5f, z + 0.5f) * step;
-                if (shape.Contains(p))
+                if ((collider.ClosestPoint(p) - p).sqrMagnitude < 1e-8f)
                     inside++;
             }
 
@@ -281,112 +310,6 @@ namespace Fixer33.Perception.Hearing
                     A[i] = 0f;
                     B[i] = 0f;
                 }
-            }
-        }
-
-        private enum ShapeKind
-        {
-            AxisAlignedBox,
-            OrientedBox,
-            Sphere,
-            Capsule,
-            Convex,
-            Mesh,
-        }
-
-        private readonly struct Shape
-        {
-            public readonly ShapeKind Kind;
-            private readonly Vector3 _center;
-            private readonly Quaternion _inverse;
-            private readonly Vector3 _half;
-            private readonly float _radius;
-            private readonly Vector3 _a;
-            private readonly Vector3 _b;
-            private readonly Collider _collider;
-
-            private Shape(ShapeKind kind, Vector3 center = default, Quaternion inverse = default, Vector3 half = default, float radius = 0f,
-                Vector3 a = default, Vector3 b = default, Collider collider = null)
-            {
-                Kind = kind;
-                _center = center;
-                _inverse = inverse;
-                _half = half;
-                _radius = radius;
-                _a = a;
-                _b = b;
-                _collider = collider;
-            }
-
-            public static Shape From(Collider collider)
-            {
-                Transform t = collider.transform;
-                Vector3 scale = Abs(t.lossyScale);
-                switch (collider)
-                {
-                    case BoxCollider box:
-                        if (IsAxisAligned(t.rotation))
-                            return new Shape(ShapeKind.AxisAlignedBox);
-                        return new Shape(ShapeKind.OrientedBox, t.TransformPoint(box.center), Quaternion.Inverse(t.rotation),
-                            Vector3.Scale(box.size, scale) * 0.5f);
-                    case SphereCollider sphere:
-                        return new Shape(ShapeKind.Sphere, t.TransformPoint(sphere.center), radius: sphere.radius * Mathf.Max(scale.x, Mathf.Max(scale.y, scale.z)));
-                    case CapsuleCollider capsule:
-                    {
-                        int axis = capsule.direction;
-                        float axisScale = scale[axis];
-                        float otherScale = axis == 0 ? Mathf.Max(scale.y, scale.z) : axis == 1 ? Mathf.Max(scale.x, scale.z) : Mathf.Max(scale.x, scale.y);
-                        float radius = capsule.radius * otherScale;
-                        float half = Mathf.Max(0f, capsule.height * axisScale * 0.5f - radius);
-                        Vector3 dir = Vector3.zero;
-                        dir[axis] = 1f;
-                        Vector3 center = t.TransformPoint(capsule.center);
-                        Vector3 worldDir = t.rotation * dir;
-                        return new Shape(ShapeKind.Capsule, radius: radius, a: center - worldDir * half, b: center + worldDir * half);
-                    }
-                    case MeshCollider mesh when !mesh.convex:
-                        return new Shape(ShapeKind.Mesh, collider: collider);
-                    default:
-                        return new Shape(ShapeKind.Convex, collider: collider);
-                }
-            }
-
-            public bool Contains(Vector3 p)
-            {
-                switch (Kind)
-                {
-                    case ShapeKind.OrientedBox:
-                    {
-                        Vector3 local = _inverse * (p - _center);
-                        return Mathf.Abs(local.x) <= _half.x && Mathf.Abs(local.y) <= _half.y && Mathf.Abs(local.z) <= _half.z;
-                    }
-                    case ShapeKind.Sphere:
-                        return (p - _center).sqrMagnitude <= _radius * _radius;
-                    case ShapeKind.Capsule:
-                    {
-                        Vector3 ab = _b - _a;
-                        float t = ab.sqrMagnitude > 0f ? Mathf.Clamp01(Vector3.Dot(p - _a, ab) / ab.sqrMagnitude) : 0f;
-                        return (p - (_a + ab * t)).sqrMagnitude <= _radius * _radius;
-                    }
-                    case ShapeKind.Convex:
-                        return (_collider.ClosestPoint(p) - p).sqrMagnitude < 1e-8f;
-                    default:
-                        return false;
-                }
-            }
-
-            private static Vector3 Abs(Vector3 v) => new(Mathf.Abs(v.x), Mathf.Abs(v.y), Mathf.Abs(v.z));
-
-            private static bool IsAxisAligned(Quaternion rotation)
-            {
-                Vector3 e = rotation.eulerAngles;
-                return IsRightAngle(e.x) && IsRightAngle(e.y) && IsRightAngle(e.z);
-            }
-
-            private static bool IsRightAngle(float degrees)
-            {
-                float r = Mathf.Repeat(degrees, 90f);
-                return r < 0.01f || r > 89.99f;
             }
         }
     }

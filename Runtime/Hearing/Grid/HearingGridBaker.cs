@@ -103,7 +103,7 @@ namespace Fixer33.Perception.Hearing
                         continue;
 
                     var regionMin = new Vector3Int(bx, by, bz) * (bs * n);
-                    if (!voxelizer.Rasterize(data, origin, voxel, regionMin, regionSize, false))
+                    if (!voxelizer.Rasterize(data.LiveSettings, origin, voxel, regionMin, regionSize, false))
                         continue; // air (or an outside brick with nothing at the edge)
 
                     new FaceBakeJob
