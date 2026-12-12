@@ -12,6 +12,10 @@ namespace Fixer33.Perception.Vision
         [Tooltip("How clarity is worked out from the line-of-sight result. Default: visible parts x distance x cone x visibility.")]
         [SerializeReference] private IClarityModel _clarityModel = new DefaultClarityModel();
 
+        [Tooltip("A viewer standing inside a stealth zone ignores that zone for every target it looks at (two people in the same bush see each other). " +
+                 "Off = zones hide targets from this viewer even when it is inside them.")]
+        [SerializeField] private bool _ignoreOwnStealthZones = true;
+
         [Tooltip("Receives every visible target after each completed scan (an awareness model). Set in code.")]
         [SerializeReference] private IStimulusSink _sink;
 
@@ -27,6 +31,16 @@ namespace Fixer33.Perception.Vision
         {
             get => _clarityModel ?? FallbackModel;
             set => _clarityModel = value;
+        }
+
+        /// <summary>
+        /// A <see cref="StealthZone"/> this viewer's eye is inside does not hide anything from it (default true): two people in the same bush
+        /// see each other. Zones the eye is outside of work as usual.
+        /// </summary>
+        public bool IgnoreOwnStealthZones
+        {
+            get => _ignoreOwnStealthZones;
+            set => _ignoreOwnStealthZones = value;
         }
 
         /// <summary>Gets <see cref="VisibleTarget.ToStimulus"/> of every visible target after each completed scan (not only new ones).</summary>
@@ -84,8 +98,11 @@ namespace Fixer33.Perception.Vision
         /// <summary>Set while the world has this viewer in its list of viewers to rebuild.</summary>
         internal bool ResultsDirty;
 
+        /// <summary>The pending rebuild is only because a light value arrived (no new scan): the sink gets just the newly seen targets, not everything again.</summary>
+        internal bool LightOnlyRebuild;
+
         /// <summary>Rebuilds <see cref="Visible"/> from the committed line-of-sight results, fires the events and feeds the sink.</summary>
-        internal void RebuildVisible()
+        internal void RebuildVisible(VisionWorld world, bool lightOnly)
         {
             bool anyPair = _los != null && _los.Count > 0;
             if (!anyPair && _visible.Count == 0 && _droppedVisible.Count == 0)
@@ -106,20 +123,32 @@ namespace Fixer33.Perception.Vision
                 foreach (VisionLosRecord record in _los.Values)
                 {
                     bool visible = false;
+                    bool waiting = false;
                     if (record.CommittedId > 0 && record.Target != null)
                     {
-                        var input = new ClarityInput(_profile, record.Target, record.VisibleMask, record.TestedMask, record.Time, record.Transmission,
-                            record.Blocker, record.Distance, record.Angle, record.Cone);
-                        ClarityFactors factors = model.Compute(in input);
-                        VisibleTarget result = VisibleTarget.Make(in input, in factors);
-                        if (result.Visible)
+                        // Light on the target is the world's, shared by all viewers; a target never measured yet is held back (waiting) until it is.
+                        ClarityLight light = world.ResolveLight(this, record.Target, record.VisibleMask, _profile, out waiting);
+                        if (waiting && record.WasVisible)
+                            waiting = false; // already reported (light was just switched on in the world): keep it, fully lit until its value arrives, never a silent gap
+                        if (!waiting)
                         {
-                            visible = true;
-                            _visible.Add(result);
-                            if (!record.WasVisible)
-                                _seenBuffer.Add(result);
+                            float[] stealth = world.ResolveStealth(EyePosition, _ignoreOwnStealthZones, record.Target, record.VisibleMask, record.Distance, false);
+                            var input = new ClarityInput(_profile, record.Target, record.VisibleMask, record.TestedMask, record.Time, record.Transmission,
+                                record.Blocker, record.Distance, record.Angle, record.Cone, in light, stealth);
+                            ClarityFactors factors = model.Compute(in input);
+                            VisibleTarget result = VisibleTarget.Make(in input, in factors);
+                            if (result.Visible)
+                            {
+                                visible = true;
+                                _visible.Add(result);
+                                if (!record.WasVisible)
+                                    _seenBuffer.Add(result);
+                            }
                         }
                     }
+
+                    if (waiting)
+                        continue; // neither seen nor lost: decided when its light arrives
 
                     if (!visible && record.WasVisible)
                         _lostBuffer.Add(record.Target); // clarity 0, or the target was destroyed
@@ -127,7 +156,7 @@ namespace Fixer33.Perception.Vision
                 }
             }
 
-            Dispatch();
+            Dispatch(lightOnly);
         }
 
         /// <summary>Forgets what was visible (the viewer is disabled): every visible target is lost.</summary>
@@ -145,12 +174,12 @@ namespace Fixer33.Perception.Vision
             Dispatch();
         }
 
-        private void Dispatch()
+        private void Dispatch(bool onlyNew = false)
         {
             // Copy what to announce first: a handler may disable the viewer or ask for new results.
             int seen = _seenBuffer.Count;
             int lost = _lostBuffer.Count;
-            if (seen == 0 && lost == 0 && (_sink == null || _visible.Count == 0))
+            if (seen == 0 && lost == 0 && (_sink == null || _visible.Count == 0 || onlyNew))
                 return;
 
             for (int i = 0; i < seen; i++)
@@ -160,10 +189,22 @@ namespace Fixer33.Perception.Vision
 
             if (_sink != null)
             {
-                for (int i = 0; i < _visible.Count; i++)
+                // A rebuild caused by a light value arriving only adds what that held back: the rest was sent after the scan.
+                if (onlyNew)
                 {
-                    Stimulus stimulus = _visible[i].ToStimulus();
-                    _sink.Receive(in stimulus);
+                    for (int i = 0; i < seen; i++)
+                    {
+                        Stimulus stimulus = _seenBuffer[i].ToStimulus();
+                        _sink.Receive(in stimulus);
+                    }
+                }
+                else
+                {
+                    for (int i = 0; i < _visible.Count; i++)
+                    {
+                        Stimulus stimulus = _visible[i].ToStimulus();
+                        _sink.Receive(in stimulus);
+                    }
                 }
             }
         }

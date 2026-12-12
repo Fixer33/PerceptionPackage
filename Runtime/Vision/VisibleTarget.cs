@@ -21,6 +21,12 @@ namespace Fixer33.Perception.Vision
         /// <summary>Bit i set = point i of the target is visible.</summary>
         public uint VisibleMask;
 
+        /// <summary>
+        /// The illuminance the target had when it was scanned (lights + baked light, floored by the world's ambient level; the same for every
+        /// viewer): -1 when light is not sampled (the world is fully lit or has no sampler).
+        /// </summary>
+        public float Illuminance;
+
         /// <summary>Metres from the eye to the best visible point.</summary>
         public float Distance;
 
@@ -56,6 +62,7 @@ namespace Fixer33.Perception.Vision
                 Factors = factors,
                 Clarity = Mathf.Clamp01(factors.Total),
                 VisibleMask = input.VisibleMask,
+                Illuminance = input.Illuminance,
                 Position = target != null ? target.transform.position : default,
                 Time = input.Time,
             };

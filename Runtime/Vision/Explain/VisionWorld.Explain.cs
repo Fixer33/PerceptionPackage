@@ -36,6 +36,7 @@ namespace Fixer33.Perception.Vision
             else if (target.Visibility <= 0f)
                 early = VisionVerdict.Invisible;
 
+            StealthZone.RefreshAll();
             viewer.TryGetRecord(target, out VisionLosRecord record);
             Vector3 eye = viewer.EyePosition;
             Quaternion rotation = viewer.EyeRotation;
@@ -49,7 +50,7 @@ namespace Fixer33.Perception.Vision
                 if (!target.TryGetPoint(i, out Vector3 position, out float weight))
                     continue;
 
-                var point = new VisionPointExplanation { Index = i, Position = position, Weight = weight };
+                var point = new VisionPointExplanation { Index = i, Position = position, Weight = weight, Stealth = 1f };
                 VisionVerdict classified = profile != null
                     ? ClassifyPoint(profile, eye, rotation, position, out point.Cone, out point.Distance, out point.Angle, out point.Pitch)
                     : VisionVerdict.OutOfCone;
@@ -92,6 +93,13 @@ namespace Fixer33.Perception.Vision
                         point.BlockerName = point.Blocker.name;
                 }
 
+                if (StealthZone.All.Count > 0)
+                {
+                    point.Stealth = DescribeStealth(eye, viewer.IgnoreOwnStealthZones, target, position, point.Distance, out point.StealthZones);
+                    if (point.StealthZones.Length == 0)
+                        point.StealthZones = null;
+                }
+
                 if (weight > heaviestWeight)
                 {
                     heaviestWeight = weight;
@@ -102,13 +110,21 @@ namespace Fixer33.Perception.Vision
             }
 
             explanation.Points = points.ToArray();
+            bool lightWaiting = false;
+            explanation.Light = new VisionLightExplanation { Active = LightActive, Illuminance = -1f, Cached = -1f, Factor = 1f };
             if (record != null && profile != null)
             {
+                ClarityLight cached = PeekLight(target, profile);
+                lightWaiting = LightActive && record.VisibleMask != 0u && !cached.Known;
+                float[] stealth = ResolveStealth(eye, viewer.IgnoreOwnStealthZones, target, record.VisibleMask, record.Distance, true);
                 var input = new ClarityInput(profile, target, record.VisibleMask, record.TestedMask, record.Time, record.Transmission,
-                    record.Blocker, record.Distance, record.Angle, record.Cone);
+                    record.Blocker, record.Distance, record.Angle, record.Cone, in cached, stealth);
                 explanation.Factors = viewer.ClarityModel.Compute(in input);
                 explanation.VisibleMask = record.VisibleMask;
                 explanation.ScanTime = record.Time;
+                explanation.Light.Cached = cached.Known ? cached.Illuminance : -1f;
+                if (LightActive && record.VisibleMask != 0u)
+                    ExplainLight(explanation.Light, target, record.VisibleMask, profile);
             }
 
             if (early != VisionVerdict.Seen)
@@ -117,12 +133,29 @@ namespace Fixer33.Perception.Vision
                 explanation.Verdict = heaviest >= 0 ? explanation.Points[heaviest].Verdict : VisionVerdict.OutOfCone;
             else if (record == null || inConeTested == 0)
                 explanation.Verdict = VisionVerdict.NotScanned;
-            else if (record.InFlight > 0)
+            else if (record.InFlight > 0 || lightWaiting)
                 explanation.Verdict = VisionVerdict.Pending;
             else
                 explanation.Verdict = explanation.Factors.Total > 0f ? VisionVerdict.Seen : VisionVerdict.Blocked;
 
             return explanation;
+        }
+
+        /// <summary>Measures the light on the target now (shadow rays with Physics.Raycast) and describes it: the illuminance, its parts and each light.</summary>
+        private void ExplainLight(VisionLightExplanation light, VisionTarget target, uint visibleMask, VisionConeProfile profile)
+        {
+            VisionLightPlan plan = MeasureLightNow(target, visibleMask, true);
+            if (plan == null)
+                return;
+
+            light.Illuminance = plan.Illuminance;
+            light.Direct = plan.Direct;
+            light.Probe = plan.Probe;
+            light.Ambient = _ambientLevel;
+            light.Factor = LightFactorFor(plan.Illuminance, profile.LightSensitivity);
+            light.SampledPoints = plan.PointCount;
+            light.Contributions = plan.Contributions.ToArray();
+            ReleaseSyncPlan(plan);
         }
 
         /// <summary>

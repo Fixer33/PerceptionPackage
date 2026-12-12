@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- Vision stealth zones (design 7.0): `StealthZone` (Box or Sphere volume stored as data and tested analytically in world space with rotation and scale, optionally copied from a Box- / SphereCollider; `Factor` 0..1, `Priority`, `AffectsFactions` of the target (empty = all), `MinDistance` default 1.5 m; static registry `StealthZone.All`, bounds cached and refreshed on transform change), `ClarityFactors.StealthZone` filled by `DefaultClarityModel` (per visible point the first zone by priority then lowest factor, weight-averaged over the visible points: head out of the grass = partly hidden), `ClarityInput.StealthKnown` / `GetStealth`, `VisionViewer.IgnoreOwnStealthZones` (default on: a viewer inside a zone ignores it), `VisionWorld.Evaluate(..., ignoreOwnStealthZones)`. The per-point zone lists are cached on the target and shared by all viewers; nothing runs without zones and nothing allocates after warm-up. `VisionPointExplanation.Stealth` / `StealthZones` (`VisionStealthContribution`, `StealthZoneState`), the debugger shows them, `VisionDebugDraw` draws the zones (wire box / rings tinted by factor), and the test scene has a tall grass cell.
+- Vision light (design 8): `PerceptionLight` (Point / Spot / Directional, range, spot angle and softness, intensity, optional colour, `CastsShadows`, a logical `IsOn` that never reads `Light.enabled`, `CopyFromUnityLight`), `ILightSampler` / `AnalyticLightSampler` (registered lights, one shadow ray per light and sampled point, light probes), `VisionWorld.AmbientLevel` / `FullLightLevel` / `DarkFactor` / `LightRefreshInterval` / `LightSampler` / `TryGetLight`, `VisionConeProfile.LightSensitivity`, `ClarityFactors.Light` filled by `DefaultClarityModel` (with the close-range rule), `ClarityInput.LightKnown` / `Illuminance` / `LightFactor`, `VisibleTarget.Illuminance`. Light is measured per target, shared by all viewers, from the target's visible points (at most 3); the shadow rays use the line-of-sight `RaycastCommand` batch and ray budget. Off by default (`AmbientLevel` 1). `VisionExplanation.Light` and `VisionDebugDraw.DrawLightRays` for debugging; the test scene has a dark room with a lamp.
+
 ## [0.2.0] - 2026-12-12
 
 ### Added

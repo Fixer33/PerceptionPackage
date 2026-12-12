@@ -86,6 +86,43 @@ namespace Fixer33.Perception.Vision
 
         /// <summary>A ray was traced (the point is in a cone).</summary>
         public bool HasRay;
+
+        /// <summary>The stealth zone factor of this point for this viewer now (fresh test; 1 = no zone applies).</summary>
+        public float Stealth;
+
+        /// <summary>Every stealth zone around this point (for the target's faction), best first, with what it does (null when none).</summary>
+        public VisionStealthContribution[] StealthZones;
+    }
+
+    /// <summary>
+    /// The light on a target as <see cref="VisionWorld.Explain"/> found it: measured fresh now (shadow rays with Physics.Raycast from the
+    /// visible points), next to the value the clarity used (<see cref="Cached"/>, the world's last measurement).
+    /// </summary>
+    public sealed class VisionLightExplanation
+    {
+        /// <summary>Light is sampled at all (a sampler is set and the ambient level is below the full light level).</summary>
+        public bool Active;
+
+        /// <summary>The illuminance measured now: lights + baked light, at least the ambient level (-1 when not measured: light off or nothing visible).</summary>
+        public float Illuminance;
+
+        /// <summary>The illuminance the viewer's clarity used (the world's last measurement of the target); -1 when none yet.</summary>
+        public float Cached;
+
+        /// <summary>The lights alone, the baked light alone and the ambient floor that made <see cref="Illuminance"/>.</summary>
+        public float Direct;
+
+        public float Probe;
+        public float Ambient;
+
+        /// <summary>The curve's light factor for <see cref="Illuminance"/> and this viewer's light sensitivity (before the close-range rule).</summary>
+        public float Factor;
+
+        /// <summary>How many points of the target were sampled (at most 3).</summary>
+        public int SampledPoints;
+
+        /// <summary>Every light: lit, shadowed, out of range or off, with its share of the illuminance.</summary>
+        public VisionLightContribution[] Contributions = System.Array.Empty<VisionLightContribution>();
     }
 
     /// <summary>The answer of <see cref="VisionWorld.Explain"/>: the verdict, the clarity factors and what every point of the target did.</summary>
@@ -109,6 +146,9 @@ namespace Fixer33.Perception.Vision
         public uint VisibleMask;
         public VisionPointExplanation[] Points;
 
+        /// <summary>The light on the target (fresh measurement; <see cref="VisionLightExplanation.Active"/> false when light is off).</summary>
+        public VisionLightExplanation Light = new();
+
         /// <summary>A readable multi-line description (verdict, factors, one line per point).</summary>
         public string Summary()
         {
@@ -126,6 +166,21 @@ namespace Fixer33.Perception.Vision
                 .Append("  light ").Append(Factors.Light.ToString("0.00"))
                 .Append("  stealth ").Append(Factors.StealthZone.ToString("0.00"))
                 .AppendLine();
+            if (Light != null && Light.Active)
+            {
+                text.Append("  light: illuminance ").Append(Light.Illuminance.ToString("0.00")).Append(" (lights ").Append(Light.Direct.ToString("0.00"))
+                    .Append(", baked ").Append(Light.Probe.ToString("0.00")).Append(", ambient floor ").Append(Light.Ambient.ToString("0.00"))
+                    .Append("), curve factor ").Append(Light.Factor.ToString("0.00")).Append(", used by clarity ").Append(Light.Cached.ToString("0.00"))
+                    .AppendLine();
+                foreach (VisionLightContribution c in Light.Contributions)
+                {
+                    text.Append("    ").Append(c.Light != null ? c.Light.name : "(destroyed)").Append(": ").Append(c.State);
+                    if (c.State is LightContributionState.Lit or LightContributionState.Shadowed)
+                        text.Append(" ").Append(c.Contribution.ToString("0.00")).Append(" of ").Append(c.Unshadowed.ToString("0.00"));
+                    text.AppendLine();
+                }
+            }
+
             if (Points == null)
                 return text.ToString();
 
@@ -142,6 +197,20 @@ namespace Fixer33.Perception.Vision
                     text.Append(", ").Append(p.HopPoints.Length).Append(" hop(s)");
                 if (!string.IsNullOrEmpty(p.BlockerName))
                     text.Append(", blocked by ").Append(p.BlockerName);
+                if (p.StealthZones != null && p.StealthZones.Length > 0)
+                {
+                    text.Append(", stealth ").Append(p.Stealth.ToString("0.00")).Append(" (");
+                    for (int z = 0; z < p.StealthZones.Length; z++)
+                    {
+                        VisionStealthContribution c = p.StealthZones[z];
+                        if (z > 0)
+                            text.Append(", ");
+                        text.Append(c.Zone != null ? c.Zone.name : "(destroyed)").Append(' ').Append(c.State);
+                    }
+
+                    text.Append(')');
+                }
+
                 text.AppendLine();
             }
 

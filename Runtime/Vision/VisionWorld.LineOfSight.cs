@@ -81,7 +81,10 @@ namespace Fixer33.Perception.Vision
 
         private void MarkViewerDirty(VisionViewer viewer)
         {
-            if (viewer == null || viewer.ResultsDirty)
+            if (viewer == null)
+                return;
+            viewer.LightOnlyRebuild = false; // a completed scan: a full rebuild, even when a light-only one was already waiting
+            if (viewer.ResultsDirty)
                 return;
             viewer.ResultsDirty = true;
             _dirtyViewers.Add(viewer);
@@ -90,18 +93,27 @@ namespace Fixer33.Perception.Vision
         /// <summary>Builds the <see cref="VisibleTarget"/>s of every viewer whose results changed (main thread): events and the sink fire here.</summary>
         private void FlushViewerResults()
         {
-            // A handler may disable a viewer or add results; work from the front until the list is empty.
-            for (int i = 0; i < _dirtyViewers.Count; i++)
+            // A handler may disable a viewer or add results; work from the front until the list is empty. Starting the light measurements the
+            // rebuilt results asked for can finish some at once (no shadow ray needed), which rebuilds the viewers that waited for them.
+            for (int round = 0; round < 8; round++)
             {
-                VisionViewer viewer = _dirtyViewers[i];
-                if (viewer == null)
-                    continue;
-                viewer.ResultsDirty = false;
-                if (viewer.IsRegistered)
-                    viewer.RebuildVisible();
-            }
+                for (int i = 0; i < _dirtyViewers.Count; i++)
+                {
+                    VisionViewer viewer = _dirtyViewers[i];
+                    if (viewer == null)
+                        continue;
+                    viewer.ResultsDirty = false;
+                    bool lightOnly = viewer.LightOnlyRebuild;
+                    viewer.LightOnlyRebuild = false;
+                    if (viewer.IsRegistered)
+                        viewer.RebuildVisible(this, lightOnly);
+                }
 
-            _dirtyViewers.Clear();
+                _dirtyViewers.Clear();
+                StartLightPlans();
+                if (_dirtyViewers.Count == 0)
+                    break;
+            }
         }
 
         /// <summary>
@@ -185,11 +197,19 @@ namespace Fixer33.Perception.Vision
         private void DrainHopsInline()
         {
             RaycastCommand template = new RaycastCommand(Vector3.zero, Vector3.forward, new QueryParameters(~0, false, QueryTriggerInteraction.Ignore, false), 1f);
-            for (int round = 0; round < 4096 && _pendingHops.Count > 0; round++)
+            for (int round = 0; round < 4096 && (_pendingHops.Count > 0 || _pendingLight.Count > 0); round++)
             {
-                int count = math.min(_pendingHops.Count, _maxRaysPerFrame);
+                PruneStaleLight();
+                int hopCount = math.min(_pendingHops.Count, _maxRaysPerFrame);
+                int lightCount = math.min(_pendingLight.Count, _maxRaysPerFrame - hopCount);
+                int count = hopCount + lightCount;
+                if (count == 0)
+                    break;
+
                 EnsureRayCapacity(count, 0);
-                FillHopCommands(count, in template);
+                FillHopCommands(hopCount, in template);
+                FillLightCommands(hopCount, lightCount, in template);
+                _batchHopRays = count;
                 _newRayCapacity = 0;
                 ScheduleRays(count, default).Complete();
                 CommitHops();
@@ -247,6 +267,7 @@ namespace Fixer33.Perception.Vision
             }
         }
 
+        /// <summary>Reads the follow-up rays of the batch just completed: the see-through ones first, then the shadow rays of the light step.</summary>
         private void CommitHops()
         {
             int hops = _flightHops.Count;
@@ -255,6 +276,7 @@ namespace Fixer33.Perception.Vision
             for (int i = 0; i < hops; i++)
                 ResolveHop(_flightHops[i], _rayHits[i]);
             _flightHops.Clear();
+            CommitLightRays(hops);
         }
 
         private void ReadCandidateRays(int count)

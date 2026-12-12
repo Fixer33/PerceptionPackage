@@ -224,9 +224,12 @@ namespace Fixer33.Perception.Vision
 
             CollectDueViewers(now);
             PruneStaleHops();
+            PruneStaleLight();
             int due = _batchViewers.Count;
             int hopRays = math.min(_pendingHops.Count, _maxRaysPerFrame);
-            if (due == 0 && hopRays == 0)
+            int lightRays = LightRaysForTick(hopRays); // shadow rays of the light step go after the follow-ups of see-through blockers
+            int followRays = hopRays + lightRays;
+            if (due == 0 && followRays == 0)
             {
                 _resultsReady = true; // an empty batch: nothing was due
                 return;
@@ -301,17 +304,19 @@ namespace Fixer33.Perception.Vision
                 }
                 else
                 {
-                    int limit = math.max(0, _maxRaysPerFrame - hopRays);
+                    int limit = math.max(0, _maxRaysPerFrame - followRays);
                     newCapacity = (int)math.min((long)due * count, math.max(limit, count));
                 }
             }
 
-            int capacity = hopRays + newCapacity;
+            int capacity = followRays + newCapacity;
             _newRayCapacity = newCapacity;
             EnsureRayCapacity(capacity, newCapacity);
             _rayTotal[0] = 0;
             RaycastCommand template = new RaycastCommand(Vector3.zero, Vector3.forward, new QueryParameters(~0, false, QueryTriggerInteraction.Ignore, false), 1f);
             FillHopCommands(hopRays, in template);
+            FillLightCommands(hopRays, lightRays, in template);
+            _batchHopRays = followRays;
 
             var scanJob = new VisionScanJob
             {
@@ -338,8 +343,8 @@ namespace Fixer33.Perception.Vision
                     Template = template,
                     ViewerCount = due,
                     PointCount = count,
-                    Offset = hopRays,
-                    Limit = math.max(0, _maxRaysPerFrame - hopRays),
+                    Offset = followRays,
+                    Limit = math.max(0, _maxRaysPerFrame - followRays),
                 };
             }
 
@@ -461,6 +466,7 @@ namespace Fixer33.Perception.Vision
             _newRayCapacity = 0;
             _batchHopRays = 0;
             AbandonAllHops();
+            AbandonAllLight();
             _deferredViewers.Clear();
             if (_viewerData.IsCreated)
                 _viewerData.Dispose();

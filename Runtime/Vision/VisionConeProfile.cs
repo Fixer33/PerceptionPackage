@@ -33,6 +33,11 @@ namespace Fixer33.Perception.Vision
         [Tooltip("Metres up to which distance costs no clarity; from there clarity falls linearly to 0 at the radius of the cone the point is in.")]
         [SerializeField, Min(0f)] private float _fullClarityDistance = DefaultFullClarityDistance;
 
+        [Header("Light")]
+        [Tooltip("Night vision: multiplies the illuminance on a target before the world's light curve (2 = sees in half the light, 1 = normal). " +
+                 "Has no effect while the world's Ambient Level reaches its Full Light Level (light is then not sampled at all).")]
+        [SerializeField, Min(0f)] private float _lightSensitivity = 1f;
+
         [Header("Vertical limits (pitch relative to the eye, both cones)")]
         [Tooltip("Degrees above the eye's horizon a point may be and still be seen (90 = no limit).")]
         [SerializeField, Range(0f, 90f)] private float _upAngle = 50f;
@@ -53,6 +58,7 @@ namespace Fixer33.Perception.Vision
         public float PeripheralRadius { get => _peripheralRadius; set => _peripheralRadius = Mathf.Max(0f, value); }
         public float PeripheralFactor { get => _peripheralFactor; set => _peripheralFactor = Mathf.Clamp01(value); }
         public float FullClarityDistance { get => _fullClarityDistance; set => _fullClarityDistance = Mathf.Max(0f, value); }
+        public float LightSensitivity { get => _lightSensitivity; set => _lightSensitivity = Mathf.Max(0f, value); }
         public float UpAngle { get => _upAngle; set => _upAngle = Mathf.Clamp(value, 0f, 90f); }
         public float DownAngle { get => _downAngle; set => _downAngle = Mathf.Clamp(value, 0f, 90f); }
         public LayerMask TargetLayers { get => _targetLayers; set => _targetLayers = value; }
@@ -79,7 +85,7 @@ namespace Fixer33.Perception.Vision
         /// <summary>A profile made in code (tests, tools, procedural viewers). The caller owns the object.</summary>
         public static VisionConeProfile Create(float mainHalfAngle = 60f, float mainRadius = 25f, float peripheralHalfAngle = 100f,
             float peripheralRadius = 8f, float upAngle = 50f, float downAngle = 70f, float peripheralFactor = DefaultPeripheralFactor,
-            float fullClarityDistance = DefaultFullClarityDistance)
+            float fullClarityDistance = DefaultFullClarityDistance, float lightSensitivity = 1f)
         {
             var profile = CreateInstance<VisionConeProfile>();
             profile.name = "VisionConeProfile (code)";
@@ -91,6 +97,7 @@ namespace Fixer33.Perception.Vision
             profile.DownAngle = downAngle;
             profile.PeripheralFactor = peripheralFactor;
             profile.FullClarityDistance = fullClarityDistance;
+            profile.LightSensitivity = lightSensitivity;
             return profile;
         }
     }

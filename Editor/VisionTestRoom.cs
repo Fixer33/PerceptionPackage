@@ -42,6 +42,8 @@ namespace Fixer33.Perception.Editor
         public PerceptionMaterialData Glass { get; private set; }
         public readonly List<VisionViewer> Viewers = new();
         public readonly List<VisionTarget> Targets = new();
+        public readonly List<PerceptionLight> Lights = new();
+        public readonly List<StealthZone> Zones = new();
 
         /// <summary>Materials by role ("floor", "wall", "crate", "glass", "body"), applied to what is built when set (the test scene menu does; the tests do not).</summary>
         public Dictionary<string, Material> Visuals;
@@ -99,6 +101,66 @@ namespace Fixer33.Perception.Editor
         public GameObject AddGlass(float z, float x = 0f) =>
             Box("Glass", new Vector3(x, 1.5f, z), new Vector3(4f, 3f, 0.05f), Glass, "glass");
 
+        /// <summary>
+        /// A roof: a slab <paramref name="size"/> wide and deep (centred at x, z), its underside at <paramref name="height"/>. It blocks the
+        /// sun and the lights above it (shadow rays), and does not touch the viewer's line of sight at the default height.
+        /// </summary>
+        public GameObject AddRoof(float z, float height = 3f, float size = 12f, float x = 0f) =>
+            Box("Roof", new Vector3(x, height + 0.1f, z), new Vector3(size, 0.2f, size), Concrete, "wall");
+
+        /// <summary>
+        /// A <see cref="PerceptionLight"/> at <paramref name="position"/> (room space): a point or spot light (a spot points straight down
+        /// unless <paramref name="euler"/> says otherwise) or the sun (directional, straight down by default).
+        /// </summary>
+        public PerceptionLight AddLamp(Vector3 position, PerceptionLightType type = PerceptionLightType.Point, float range = 8f, float intensity = 1f,
+            Vector3? euler = null, string name = "Lamp")
+        {
+            var go = new GameObject(name);
+            go.transform.SetParent(Root, false);
+            go.transform.localPosition = position;
+            go.transform.localRotation = Quaternion.Euler(euler ?? new Vector3(90f, 0f, 0f));
+            var light = go.AddComponent<PerceptionLight>();
+            light.Type = type;
+            light.Range = range;
+            light.Intensity = intensity;
+            Lights.Add(light);
+            return light;
+        }
+
+        /// <summary>
+        /// A box <see cref="StealthZone"/> (tall grass) centred at <paramref name="center"/> (room space), <paramref name="size"/> big, turned by
+        /// <paramref name="euler"/>; hides every faction by default, <see cref="StealthZone.MinDistance"/> as given.
+        /// </summary>
+        public StealthZone AddStealthBox(Vector3 center, Vector3 size, float factor = 0.3f, Vector3? euler = null, string name = "Grass", float minDistance = 1.5f)
+        {
+            StealthZone zone = NewZone(name, center, euler, factor, minDistance);
+            zone.Shape = StealthZoneShape.Box;
+            zone.Size = size;
+            return zone;
+        }
+
+        /// <summary>A sphere <see cref="StealthZone"/> (a bush) centred at <paramref name="center"/> (room space).</summary>
+        public StealthZone AddStealthSphere(Vector3 center, float radius, float factor = 0.3f, string name = "Bush", float minDistance = 1.5f)
+        {
+            StealthZone zone = NewZone(name, center, null, factor, minDistance);
+            zone.Shape = StealthZoneShape.Sphere;
+            zone.Radius = radius;
+            return zone;
+        }
+
+        private StealthZone NewZone(string name, Vector3 center, Vector3? euler, float factor, float minDistance)
+        {
+            var go = new GameObject(name);
+            go.transform.SetParent(Root, false);
+            go.transform.localPosition = center;
+            go.transform.localRotation = Quaternion.Euler(euler ?? Vector3.zero);
+            var zone = go.AddComponent<StealthZone>();
+            zone.Factor = factor;
+            zone.MinDistance = minDistance;
+            Zones.Add(zone);
+            return zone;
+        }
+
         /// <summary>A humanoid-shaped target standing at <paramref name="floorPosition"/> (room space): see the class comment for its points.</summary>
         public VisionTarget AddHumanoid(Vector3 floorPosition, string name = "Humanoid")
         {
@@ -155,6 +217,10 @@ namespace Fixer33.Perception.Editor
                 target.Register();
             foreach (VisionViewer viewer in Viewers)
                 viewer.Register();
+            foreach (PerceptionLight light in Lights)
+                light.Register();
+            foreach (StealthZone zone in Zones)
+                zone.Register();
             Physics.SyncTransforms();
         }
 
@@ -173,8 +239,22 @@ namespace Fixer33.Perception.Editor
                     target.Unregister();
             }
 
+            foreach (PerceptionLight light in Lights)
+            {
+                if (light != null)
+                    light.Unregister();
+            }
+
+            foreach (StealthZone zone in Zones)
+            {
+                if (zone != null)
+                    zone.Unregister();
+            }
+
             Viewers.Clear();
             Targets.Clear();
+            Lights.Clear();
+            Zones.Clear();
             if (Root != null)
                 Object.DestroyImmediate(Root.gameObject);
             foreach (Object owned in _owned)

@@ -37,12 +37,18 @@ namespace Fixer33.Perception.Editor
             glass = SaveAsset(glass, "Vision Glass");
 
             var worldGo = new GameObject("Vision World");
-            worldGo.AddComponent<VisionWorld>();
+            var world = worldGo.AddComponent<VisionWorld>();
+            world.AmbientLevel = 0.05f; // dark: light matters. The sun (below) lights every open cell, a roof shades the last one.
+
+            var sun = new GameObject("Sun").AddComponent<PerceptionLight>();
+            sun.transform.rotation = Quaternion.Euler(90f, 0f, 0f);
+            sun.Type = PerceptionLightType.Directional;
+            sun.Intensity = 1f;
 
             string[] names =
             {
                 "In front 3 m", "Half behind a crate", "Only the head over a crate", "In the periphery",
-                "Behind glass", "Behind a wall", "Out of range", "Behind the viewer",
+                "Behind glass", "Behind a wall", "Out of range", "Behind the viewer", "Dark room with a lamp", "Tall grass",
             };
             for (int i = 0; i < names.Length; i++)
             {
@@ -55,7 +61,8 @@ namespace Fixer33.Perception.Editor
             EditorSceneManager.SaveScene(scene, $"{SceneFolder}/Vision Test.unity");
             Selection.activeGameObject = worldGo;
             Debug.Log("[Perception] Vision test scene: one viewer per cell (debug lines on). Open Tools > Perception > Vision Debugger, press Play, " +
-                      "select a viewer. Move a target or crate in the Scene view while playing.");
+                      "select a viewer; cell 9 is a dark room with a lamp (toggle Light rays in the debugger, switch the lamp's Is On while playing), the last one is tall grass (stealth zones). " +
+                      "Move a target or crate in the Scene view while playing.");
         }
 
         private static void BuildCell(VisionTestRoom room, int cell, VisionConeProfile profile)
@@ -88,6 +95,21 @@ namespace Fixer33.Perception.Editor
                     break;
                 case 6:
                     room.AddHumanoid(new Vector3(0f, 0f, 40f));
+                    break;
+                case 8:
+                    // A roof shades the sun; one lamp lights the near target, the far one stays in the dark (its lines show the shadow rays).
+                    room.AddRoof(3f, 3f, 14f);
+                    room.AddLamp(new Vector3(0f, 2.6f, 1f), PerceptionLightType.Point, 8f, 1f, null, "Lamp");
+                    room.AddHumanoid(new Vector3(0f, 0f, 3f), "Lit");
+                    room.AddHumanoid(new Vector3(4f, 0f, 6.5f), "Dark");
+                    break;
+                case 9:
+                    // Left: crouching in 2 m tall grass (all hidden, clarity x0.3). Right: standing in 1 m grass (head and chest out, partly hidden).
+                    // Walk a target to within 1.5 m of the viewer's eye while playing: the grass stops hiding it (MinDistance).
+                    room.AddStealthBox(new Vector3(-1.5f, 1f, 5f), new Vector3(2.4f, 2f, 2.4f), 0.3f, null, "Tall Grass");
+                    room.AddStealthBox(new Vector3(1.5f, 0.5f, 5f), new Vector3(2.4f, 1f, 2.4f), 0.3f, null, "Low Grass");
+                    room.AddHumanoid(new Vector3(-1.5f, 0f, 5f), "Hidden in grass");
+                    room.AddHumanoid(new Vector3(1.5f, 0f, 5f), "Head and chest out");
                     break;
                 default:
                     room.AddHumanoid(new Vector3(0f, 0f, -3f));

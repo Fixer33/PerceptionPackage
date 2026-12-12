@@ -20,10 +20,11 @@ namespace Fixer33.Perception.Vision
         /// see-through blockers), with the same hit rules and clarity as the scanned viewers. For occasional calls (a flashlight, a scanner,
         /// a security camera, "does the player see this AI"); anything every frame or in numbers should be a <see cref="VisionViewer"/>.
         /// Factions are not filtered. Returns <see cref="VisibleTarget.Visible"/>; <paramref name="result"/> is filled either way.
-        /// <paramref name="model"/> null = <see cref="DefaultClarityModel"/>.
+        /// <paramref name="model"/> null = <see cref="DefaultClarityModel"/>. Stealth zones count (design 7.0): <paramref name="ignoreOwnStealthZones"/> skips the zones the eye is inside. When light is active (<see cref="LightActive"/>) the light on
+        /// the target is measured now too (shadow rays with <c>Physics.Raycast</c>, from the visible points).
         /// </summary>
         public bool Evaluate(Vector3 eye, Quaternion rotation, VisionConeProfile profile, VisionTarget target, out VisibleTarget result,
-            IClarityModel model = null)
+            IClarityModel model = null, bool ignoreOwnStealthZones = true)
         {
             result = default;
             if (profile == null || target == null)
@@ -70,7 +71,20 @@ namespace Fixer33.Perception.Vision
                 }
             }
 
-            var input = new ClarityInput(profile, target, visible, tested, Now, EvalTransmission, EvalBlocker, EvalDistance, EvalAngle, EvalCone);
+            // Light: measured now with Physics.Raycast from the visible points (nothing is cached, nothing waits).
+            ClarityLight light = ClarityLight.None;
+            if (visible != 0u)
+            {
+                VisionLightPlan plan = MeasureLightNow(target, visible, false);
+                if (plan != null)
+                {
+                    light = new ClarityLight(true, plan.Illuminance, LightFactorFor(plan.Illuminance, profile.LightSensitivity));
+                    ReleaseSyncPlan(plan);
+                }
+            }
+
+            float[] stealth = ResolveStealth(eye, ignoreOwnStealthZones, target, visible, EvalDistance, true);
+            var input = new ClarityInput(profile, target, visible, tested, Now, EvalTransmission, EvalBlocker, EvalDistance, EvalAngle, EvalCone, in light, stealth);
             ClarityFactors factors = (model ?? DefaultModel).Compute(in input);
             result = VisibleTarget.Make(in input, in factors);
             return result.Visible;

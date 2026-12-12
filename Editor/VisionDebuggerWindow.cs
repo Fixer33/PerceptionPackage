@@ -158,6 +158,8 @@ namespace Fixer33.Perception.Editor
 
             VisionDebugDraw.Enabled = GUILayout.Toggle(VisionDebugDraw.Enabled, new GUIContent("Lines: all", "Draw the debug lines of every viewer (global toggle)"),
                 EditorStyles.toolbarButton);
+            VisionDebugDraw.DrawLightRays = GUILayout.Toggle(VisionDebugDraw.DrawLightRays,
+                new GUIContent("Light rays", "Draw the shadow rays from the sampled points to the lights (orange = lit, grey = shadowed)"), EditorStyles.toolbarButton);
             VisionDebugDraw.DrawInGameView = GUILayout.Toggle(VisionDebugDraw.DrawInGameView,
                 new GUIContent("Game view", "Also draw the lines in the Game view with GL (works in builds)"), EditorStyles.toolbarButton);
             EditorGUILayout.EndHorizontal();
@@ -167,7 +169,7 @@ namespace Fixer33.Perception.Editor
         {
             ClarityFactors f = x.Factors;
             string factors = x.Verdict is VisionVerdict.Seen or VisionVerdict.Blocked or VisionVerdict.Pending
-                ? $"  parts {f.Parts:0.00} trans {f.Transmission:0.00} dist {f.Distance:0.00} cone {f.Cone:0.00} vis {f.Visibility:0.00}"
+                ? $"  parts {f.Parts:0.00} trans {f.Transmission:0.00} dist {f.Distance:0.00} cone {f.Cone:0.00} vis {f.Visibility:0.00} light {f.Light:0.00}{(x.Light.Active ? $" ({x.Light.Cached:0.00} lx)" : "")} stealth {f.StealthZone:0.00}"
                 : "";
             string text = $"<color={ColorOf(x.Verdict)}><b>{x.Verdict}</b></color>  {x.Target.name}  clarity {x.Clarity:0.00}{factors}";
             bool open = _expanded.Contains(x.Target);
@@ -195,7 +197,31 @@ namespace Fixer33.Perception.Editor
                     line += $"  {p.HopPoints.Length} hop(s)";
                 if (!string.IsNullOrEmpty(p.BlockerName))
                     line += $"  blocked by {p.BlockerName}";
+                if (p.StealthZones != null && p.StealthZones.Length > 0)
+                {
+                    line += $"  stealth {p.Stealth:0.00}:";
+                    foreach (VisionStealthContribution zone in p.StealthZones)
+                    {
+                        string zoneColor = zone.State == StealthZoneState.Applies ? "#80d050" : "#a0a0a0";
+                        line += $" <color={zoneColor}>{(zone.Zone != null ? zone.Zone.name : "(destroyed)")} {zone.State}</color>";
+                    }
+                }
+
                 EditorGUILayout.LabelField(line, new GUIStyle(EditorStyles.miniLabel) { richText = true });
+            }
+
+            VisionLightExplanation light = x.Light;
+            if (light != null && light.Active)
+            {
+                var small = new GUIStyle(EditorStyles.miniLabel) { richText = true };
+                EditorGUILayout.LabelField($"light: illuminance {light.Illuminance:0.00} (lights {light.Direct:0.00}, baked {light.Probe:0.00}, ambient floor {light.Ambient:0.00}), " +
+                                           $"factor {light.Factor:0.00}, used by clarity {light.Cached:0.00}", small);
+                foreach (VisionLightContribution c in light.Contributions)
+                {
+                    string color = c.State == LightContributionState.Lit ? "#ffa030" : c.State == LightContributionState.Shadowed ? "#a0a0a8" : "#707070";
+                    string share = c.State is LightContributionState.Lit or LightContributionState.Shadowed ? $"  {c.Contribution:0.00} of {c.Unshadowed:0.00}" : "";
+                    EditorGUILayout.LabelField($"   {(c.Light != null ? c.Light.name : "(destroyed)")}  <color={color}>{c.State}</color>{share}", small);
+                }
             }
 
             EditorGUI.indentLevel--;
@@ -254,7 +280,7 @@ namespace Fixer33.Perception.Editor
                         continue;
 
                     Handles.Label(seen.Position + Vector3.up * 2.1f,
-                        $"{seen.Target.name}  clarity {seen.Clarity:0.00}\n{seen.Cone}  parts {seen.Factors.Parts:0.00}  trans {seen.Factors.Transmission:0.00}");
+                        $"{seen.Target.name}  clarity {seen.Clarity:0.00}\n{seen.Cone}  parts {seen.Factors.Parts:0.00}  trans {seen.Factors.Transmission:0.00}  light {seen.Factors.Light:0.00}  stealth {seen.Factors.StealthZone:0.00}");
                 }
             }
         }

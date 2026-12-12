@@ -162,6 +162,19 @@ namespace Fixer33.Perception.Vision
 
         internal int SnapshotIndex;
 
+        /// <summary>The light measured on this target (design 8), shared by every viewer; made when the target is first lit.</summary>
+        internal VisionLightState LightState;
+
+        /// <summary>The debug-draw frame that last drew this target's light rays (several viewers see one target: draw it once).</summary>
+        internal int LightDebugStamp;
+
+        internal VisionLightState GetLightState() => LightState ??= new VisionLightState();
+
+        /// <summary>The stealth zones around this target's points (design 7.0), shared by every viewer; made when a viewer first sees the target while zones exist.</summary>
+        internal VisionStealthState StealthState;
+
+        internal VisionStealthState GetStealthState() => StealthState ??= new VisionStealthState();
+
         /// <summary>Warned already that it has more points than line of sight tests (<see cref="VisionTargetLos.MaxPoints"/>).</summary>
         internal bool PointLimitWarned;
 

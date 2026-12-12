@@ -248,6 +248,136 @@ namespace Fixer33.Perception.Tests
             Assert.That(Explain(viewer, target).Verdict, Is.EqualTo(VisionVerdict.OutOfCone));
         }
 
+        // ---- light (design 8): the world is dark (ambient 0), lamps are PerceptionLights -------------------------------------------------
+
+        /// <summary>The clarity a target at <paramref name="position"/> has in a fully lit world (the reference the dark scenarios are compared with).</summary>
+        private float LitClarity(Vector3 position)
+        {
+            float ambient = _world.AmbientLevel;
+            _world.AmbientLevel = 1f;
+            float clarity = BareClarity(position);
+            _world.AmbientLevel = ambient;
+            return clarity;
+        }
+
+        [Test]
+        public void InADarkRoom_IsHardToSee()
+        {
+            _world.AmbientLevel = 0f;
+            VisionViewer viewer = Viewer();
+            VisionTarget target = _room.AddHumanoid(new Vector3(0f, 0f, 6f));
+            float lit = LitClarity(new Vector3(0f, 0f, 6f));
+
+            VisibleTarget seen = Scan(viewer, target);
+
+            Assert.That(seen.Visible, Is.True, "a bit visible even in the dark");
+            Assert.That(seen.Factors.Light, Is.EqualTo(0.15f).Within(1e-3f));
+            Assert.That(seen.Clarity / lit, Is.EqualTo(0.15f).Within(0.01f));
+            VisionExplanation x = Explain(viewer, target);
+            Assert.That(x.Verdict, Is.EqualTo(VisionVerdict.Seen));
+            Assert.That(x.Light.Illuminance, Is.EqualTo(0f).Within(1e-4f));
+            Assert.That(x.Light.Contributions, Is.Empty, "no lights at all");
+        }
+
+        [Test]
+        public void UnderALamp_IsSeenAsInALitRoom()
+        {
+            _world.AmbientLevel = 0f;
+            VisionViewer viewer = Viewer();
+            VisionTarget target = _room.AddHumanoid(new Vector3(0f, 0f, 6f));
+            PerceptionLight lamp = _room.AddLamp(new Vector3(0f, 2.6f, 6f), name: "Ceiling Lamp");
+            float lit = LitClarity(new Vector3(0f, 0f, 6f));
+
+            VisibleTarget seen = Scan(viewer, target);
+
+            Assert.That(seen.Clarity, Is.EqualTo(lit).Within(0.01f));
+            Assert.That(seen.Factors.Light, Is.EqualTo(1f).Within(1e-4f));
+            VisionExplanation x = Explain(viewer, target);
+            Assert.That(x.Light.Contributions.Length, Is.EqualTo(1));
+            Assert.That(x.Light.Contributions[0].Light, Is.EqualTo(lamp));
+            Assert.That(x.Light.Contributions[0].State, Is.EqualTo(LightContributionState.Lit));
+        }
+
+        [Test]
+        public void DarkButOneMetreAway_StillNoticeable()
+        {
+            _world.AmbientLevel = 0f;
+            VisionViewer viewer = Viewer();
+            VisionTarget target = _room.AddHumanoid(new Vector3(0f, 0f, 1f));
+            float lit = LitClarity(new Vector3(0f, 0f, 1f));
+
+            VisibleTarget seen = Scan(viewer, target);
+
+            Assert.That(seen.Clarity / lit, Is.InRange(0.5f, 0.65f), "dark but in your face: more than half of the lit clarity");
+            Assert.That(Explain(viewer, target).Verdict, Is.EqualTo(VisionVerdict.Seen));
+        }
+
+        [Test]
+        public void LampBehindTheWall_LeavesTheTargetInTheDark()
+        {
+            _world.AmbientLevel = 0f;
+            VisionViewer viewer = Viewer();
+            VisionTarget target = _room.AddHumanoid(new Vector3(4f, 0f, 6f));
+            PerceptionLight lamp = _room.AddLamp(new Vector3(4f, 2.5f, VisionTestRoom.WallZ + 2.5f), name: "Lamp Next Room");
+
+            VisibleTarget seen = Scan(viewer, target);
+
+            Assert.That(seen.Factors.Light, Is.EqualTo(0.15f).Within(1e-3f));
+            VisionLightContribution c = Explain(viewer, target).Light.Contributions[0];
+            Assert.That(c.Light, Is.EqualTo(lamp));
+            Assert.That(c.State, Is.EqualTo(LightContributionState.Shadowed));
+        }
+
+        // ---- stealth zones (design 7.0): grass and bushes ----------------------------------------------------------------------------------
+
+        [Test]
+        public void Scenario_CrouchingInTallGrass_IsAThirdAsClear()
+        {
+            VisionViewer viewer = Viewer();
+            VisionTarget target = _room.AddHumanoid(new Vector3(0f, 0f, 4f));
+            StealthZone grass = _room.AddStealthBox(new Vector3(0f, 1f, 4f), new Vector3(3f, 2f, 3f), 0.3f, null, "Tall grass");
+
+            VisibleTarget seen = Scan(viewer, target);
+            float clear = BareClarity(new Vector3(0f, 0f, 4f));
+
+            Assert.That(seen.Visible, Is.True, "grass hides, it does not block the line of sight");
+            Assert.That(seen.Clarity / clear, Is.EqualTo(0.3f).Within(0.005f));
+            VisionExplanation x = Explain(viewer, target);
+            Assert.That(x.Verdict, Is.EqualTo(VisionVerdict.Seen));
+            Assert.That(x.Points[0].StealthZones[0].Zone, Is.SameAs(grass));
+            Assert.That(x.Points[0].StealthZones[0].State, Is.EqualTo(StealthZoneState.Applies));
+        }
+
+        [Test]
+        public void Scenario_StandingInLowGrass_HeadAndChestOut_IsSeenMostlyAsUsual()
+        {
+            VisionViewer viewer = Viewer();
+            VisionTarget target = _room.AddHumanoid(new Vector3(0f, 0f, 4f));
+            _room.AddStealthBox(new Vector3(0f, 0.55f, 4f), new Vector3(3f, 1.3f, 3f), 0.3f, null, "Low grass"); // top at 1.2 m
+
+            VisibleTarget seen = Scan(viewer, target);
+            float clear = BareClarity(new Vector3(0f, 0f, 4f));
+
+            Assert.That(seen.Clarity / clear, Is.EqualTo((3f * 0.3f + 4f) / 7f).Within(0.005f), "pelvis, hands and feet hidden, head and chest not");
+            VisionExplanation x = Explain(viewer, target);
+            Assert.That(x.Points[0].StealthZones, Is.Null, "the head is above the grass");
+            Assert.That(x.Points[2].StealthZones[0].State, Is.EqualTo(StealthZoneState.Applies), "the pelvis is in it");
+        }
+
+        [Test]
+        public void Scenario_GrassRightInFront_DoesNotHide()
+        {
+            VisionViewer viewer = Viewer();
+            VisionTarget target = _room.AddHumanoid(new Vector3(0f, 0f, 1f));
+            _room.AddStealthBox(new Vector3(0f, 1f, 4f), new Vector3(3f, 2f, 7f), 0.3f, null, "Tall grass", 2.5f); // z 0.5..7.5, minimum distance 2.5 m
+
+            VisibleTarget seen = Scan(viewer, target);
+            float clear = BareClarity(new Vector3(0f, 0f, 1f));
+
+            Assert.That(seen.Clarity, Is.EqualTo(clear).Within(0.005f), "closer than the minimum distance, the bush does not hide you");
+            Assert.That(Explain(viewer, target).Points[0].StealthZones[0].State, Is.EqualTo(StealthZoneState.TooClose));
+        }
+
         // ---- the other verdicts ----------------------------------------------------------------------------------------------------------
 
         [Test]

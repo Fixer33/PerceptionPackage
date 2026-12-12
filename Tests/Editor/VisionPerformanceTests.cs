@@ -79,7 +79,7 @@ namespace Fixer33.Perception.Tests
             Report.AppendLine();
             Report.AppendLine($"{DateTime.Now:yyyy-MM-dd HH:mm}, Unity {Application.unityVersion}, {SystemInfo.processorType}");
             Report.AppendLine();
-            Report.AppendLine("Block of 3 x 2 test rooms (walls with doorways, crates, glass panes), humanoid targets with 6 weighted points walking every frame, default cone profile, " +
+            Report.AppendLine("Light variants (+ light): AmbientLevel 0.05, a point lamp (range 14) at both ends of each used room, one shadow-casting sun, 3 grass StealthZones per used room, 2 lamps toggled IsOn every 120 frames (2 s). Rays include shadow rays. Other rows: light off (AmbientLevel 1). Block of 3 x 2 test rooms (walls with doorways, crates, glass panes), humanoid targets with 6 weighted points walking every frame, default cone profile, " +
                               "ScanMode.Scheduled, 60 warm-up + 600 measured frames at 60 fps, manual clock, seeded. Main = Collect (result building) + Tick, Stopwatch; the targets' own movement and " +
                               "Physics.SyncTransforms are the game's and not counted. Worker (est.) = Immediate-mode main ms minus Scheduled main ms (same seed). Scheduled runs are paced to 16.7 ms per frame.");
             Report.AppendLine();
@@ -116,14 +116,20 @@ namespace Fixer33.Perception.Tests
         public void Coop_2Viewers_5Players() => Scenario("Co-op", 2, 0f, 5, 5, 2, 512);
 
         [Test]
+        public void CrimeGame_Light_50Viewers_6Targets() => Scenario("CrimeGame + light", 50, 0.1f, 6, 1, 6, 512, true);
+
+        [Test]
+        public void Coop_Light_2Viewers_5Players() => Scenario("Co-op + light", 2, 0f, 5, 5, 2, 512, true);
+
+        [Test]
         public void Stress_100Viewers_10Targets() => Scenario("Stress", 100, 0f, 10, 1, 6, 512);
 
-        private void Scenario(string label, int viewers, float scanInterval, int targets, int players, int roomsUsed, int maxRays)
+        private void Scenario(string label, int viewers, float scanInterval, int targets, int players, int roomsUsed, int maxRays, bool light = false)
         {
             // Throw-away run: Burst, native buffers, pools, allocator.
-            RunScenario(viewers, scanInterval, targets, roomsUsed, maxRays, true, 120);
-            RunResult scheduled = RunScenario(viewers, scanInterval, targets, roomsUsed, maxRays, false, MeasuredFrames);
-            RunResult immediate = RunScenario(viewers, scanInterval, targets, roomsUsed, maxRays, true, MeasuredFrames);
+            RunScenario(viewers, scanInterval, targets, roomsUsed, maxRays, true, 120, light);
+            RunResult scheduled = RunScenario(viewers, scanInterval, targets, roomsUsed, maxRays, false, MeasuredFrames, light);
+            RunResult immediate = RunScenario(viewers, scanInterval, targets, roomsUsed, maxRays, true, MeasuredFrames, light);
 
             float estAvg = Mathf.Max(0f, immediate.Avg(f => f.Total) - scheduled.Avg(f => f.Total));
             float estMax = 0f;
@@ -196,7 +202,7 @@ namespace Fixer33.Perception.Tests
             public float Speed;
         }
 
-        private RunResult RunScenario(int viewerCount, float scanInterval, int targetCount, int roomsUsed, int maxRays, bool immediate, int frames)
+        private RunResult RunScenario(int viewerCount, float scanInterval, int targetCount, int roomsUsed, int maxRays, bool immediate, int frames, bool light = false)
         {
             TearDownScene();
             BuildBlock();
@@ -221,6 +227,27 @@ namespace Fixer33.Perception.Tests
                 walkers.Add(new Walker { Body = target.transform, Goal = RandomGoal(rng), Speed = Rand(rng, 2f, 5f) });
             }
 
+            var toggled = new List<PerceptionLight>();
+            if (light)
+            {
+                // Light variant: ambient 0.05, a lamp in each room used, one sun, grass boxes in the rooms, a couple of lamps switched every ~2 s.
+                _world.AmbientLevel = 0.05f;
+                for (int i = 0; i < roomsUsed; i++)
+                {
+                    VisionTestRoom room = _rooms[i];
+                    PerceptionLight lamp = room.AddLamp(new Vector3(0f, 2.8f, 12f), PerceptionLightType.Point, 14f, 1f, null, "Lamp A");
+                    PerceptionLight lamp2 = room.AddLamp(new Vector3(0f, 2.8f, 34f), PerceptionLightType.Point, 14f, 1f, null, "Lamp B");
+                    if (i < 2)
+                        toggled.Add(lamp2);
+                    room.AddStealthBox(new Vector3(-5f, 1f, 20f), new Vector3(6f, 2f, 10f), 0.3f, null, "Grass A");
+                    room.AddStealthBox(new Vector3(5f, 1f, 32f), new Vector3(6f, 2f, 8f), 0.3f, null, "Grass B");
+                    room.AddStealthBox(new Vector3(0f, 1f, 8f), new Vector3(4f, 2f, 4f), 0.5f, null, "Grass C");
+                }
+
+                PerceptionLight sun = _rooms[0].AddLamp(new Vector3(0f, 10f, 0f), PerceptionLightType.Directional, 0f, 0.3f, new Vector3(60f, 20f, 0f), "Sun");
+                sun.CastsShadows = true;
+            }
+
             foreach (VisionTestRoom room in _rooms)
                 room.Register();
 
@@ -237,6 +264,11 @@ namespace Fixer33.Perception.Tests
                 {
                     long frameStart = Stopwatch.GetTimestamp();
                     _world.AdvanceManualTime(FrameSeconds);
+                    if (light && frame % 120 == 0)
+                    {
+                        foreach (PerceptionLight l in toggled)
+                            l.IsOn = !l.IsOn;
+                    }
 
                     long gc0 = gcRecorder.CurrentValue;
                     long t0 = Stopwatch.GetTimestamp();

@@ -18,8 +18,13 @@ namespace Fixer33.Perception.Vision
         public static readonly Color ThroughColor = new(1f, 0.9f, 0.1f, 1f);
         public static readonly Color BlockedColor = new(1f, 0.25f, 0.2f, 1f);
         public static readonly Color NotTestedColor = new(0.6f, 0.6f, 0.6f, 0.5f);
+        public static readonly Color LightLitColor = new(1f, 0.55f, 0.1f, 1f);
+        public static readonly Color LightShadowedColor = new(0.3f, 0.3f, 0.33f, 1f);
         public static readonly Color MainConeColor = new(1f, 0.85f, 0.2f, 0.9f);
         public static readonly Color PeripheralConeColor = new(1f, 0.5f, 0.1f, 0.7f);
+
+        /// <summary>Stealth zones: bright green for a weak hiding place (factor near 1), deep green-blue for a strong one (near 0).</summary>
+        public static Color ZoneColor(float factor) => Color.Lerp(new Color(0.1f, 0.55f, 0.6f, 0.9f), new Color(0.6f, 1f, 0.3f, 0.9f), Mathf.Clamp01(factor));
 
         private const int RingSegments = 32;
         private const float HopMarker = 0.06f;
@@ -35,6 +40,8 @@ namespace Fixer33.Perception.Vision
         private static readonly List<VisionTargetLos> LosScratch = new();
         private static readonly List<Vector3> PathScratch = new();
         private static bool _enabled;
+        private static bool _lightRays;
+        private static int _frameStamp;
         private static bool _gameView;
         private static bool _hooked;
         private static Material _material;
@@ -52,6 +59,17 @@ namespace Fixer33.Perception.Vision
         {
             get => _gameView;
             set => _gameView = value;
+        }
+
+        /// <summary>
+        /// Also draw the shadow rays of light: from the sampled points of every target a drawn viewer sees to each light that reaches it,
+        /// orange = lit (through see-through blockers too), dark grey = shadowed (ends at the blocker). Casts the light rays again with
+        /// Physics.Raycast: a debug tool, not free.
+        /// </summary>
+        public static bool DrawLightRays
+        {
+            get => _lightRays;
+            set => _lightRays = value;
         }
 
         /// <summary>Something is to be drawn: the global toggle or at least one viewer's.</summary>
@@ -73,6 +91,24 @@ namespace Fixer33.Perception.Vision
             return count;
         }
 
+        /// <summary>The nearest and farthest line ends of this colour from <paramref name="center"/> (tests); false when there is none.</summary>
+        internal static bool DistanceRange(Color color, Vector3 center, out float min, out float max)
+        {
+            min = float.MaxValue;
+            max = 0f;
+            for (int i = 0; i < Lines.Count; i++)
+            {
+                if (Lines[i].Color != color)
+                    continue;
+                float a = Vector3.Distance(Lines[i].A, center);
+                float b = Vector3.Distance(Lines[i].B, center);
+                min = Mathf.Min(min, Mathf.Min(a, b));
+                max = Mathf.Max(max, Mathf.Max(a, b));
+            }
+
+            return max > 0f;
+        }
+
         /// <summary>Once per frame, from the world (after its tick). Nothing but a check when off.</summary>
         internal static void Frame(VisionWorld world)
         {
@@ -85,6 +121,7 @@ namespace Fixer33.Perception.Vision
             }
 
             Lines.Clear();
+            _frameStamp++;
             IReadOnlyList<VisionViewer> viewers = VisionViewer.All;
             for (int i = 0; i < viewers.Count; i++)
             {
@@ -94,6 +131,7 @@ namespace Fixer33.Perception.Vision
                 DrawViewer(world, viewer);
             }
 
+            DrawZones();
             SetHooked(_gameView);
             for (int i = 0; i < Lines.Count; i++)
                 Debug.DrawLine(Lines[i].A, Lines[i].B, Lines[i].Color);
@@ -117,6 +155,12 @@ namespace Fixer33.Perception.Vision
                 VisionTarget target = los.Target;
                 if (target == null)
                     continue;
+
+                if (_lightRays && target.LightDebugStamp != _frameStamp && los.VisibleMask != 0u)
+                {
+                    target.LightDebugStamp = _frameStamp;
+                    DrawLight(world, target, los.VisibleMask);
+                }
 
                 int points = los.PointCount;
                 for (int p = 0; p < points; p++)
@@ -144,6 +188,78 @@ namespace Fixer33.Perception.Vision
                 }
             }
         }
+
+        /// <summary>The shadow rays of the light step for a target: one line from each sampled point toward each light that may reach it.</summary>
+        private static void DrawLight(VisionWorld world, VisionTarget target, uint visibleMask)
+        {
+            VisionLightPlan plan = world.MeasureLightNow(target, visibleMask, false);
+            if (plan == null)
+                return;
+
+            for (int r = 0; r < plan.RayCount; r++)
+            {
+                VisionLightRayInfo ray = plan.GetRay(r);
+                Add(ray.From, ray.To, ray.Lit ? LightLitColor : LightShadowedColor);
+            }
+
+            VisionWorld.ReleaseSyncPlan(plan);
+        }
+
+        /// <summary>Every stealth zone as a wire box or three wire rings (a sphere), tinted by its factor (<see cref="ZoneColor"/>).</summary>
+        private static void DrawZones()
+        {
+            IReadOnlyList<StealthZone> zones = StealthZone.All;
+            for (int z = 0; z < zones.Count; z++)
+            {
+                StealthZone zone = zones[z];
+                if (zone == null)
+                    continue;
+
+                zone.RefreshIfChanged();
+                Color color = ZoneColor(zone.Factor);
+                Matrix4x4 matrix = zone.LocalToWorld;
+                if (zone.Shape == StealthZoneShape.Box)
+                {
+                    Vector3 half = zone.Size * 0.5f;
+                    for (int i = 0; i < 8; i++)
+                    {
+                        for (int axis = 0; axis < 3; axis++)
+                        {
+                            int bit = 1 << axis;
+                            if ((i & bit) != 0)
+                                continue; // each edge once, from its low corner
+                            Add(matrix.MultiplyPoint3x4(zone.Center + BoxCorner(i, half)), matrix.MultiplyPoint3x4(zone.Center + BoxCorner(i | bit, half)), color);
+                        }
+                    }
+                }
+                else
+                {
+                    // The sphere as Contains tests it: a true sphere scaled by the largest scale axis (not the ellipsoid the matrix would make).
+                    Vector3 scale = zone.transform.lossyScale;
+                    float radius = zone.Radius * Mathf.Max(Mathf.Abs(scale.x), Mathf.Max(Mathf.Abs(scale.y), Mathf.Abs(scale.z)));
+                    Vector3 center = matrix.MultiplyPoint3x4(zone.Center);
+                    Quaternion rotation = zone.transform.rotation;
+                    for (int axis = 0; axis < 3; axis++)
+                    {
+                        Vector3 previous = default;
+                        for (int s = 0; s <= RingSegments; s++)
+                        {
+                            float phi = s / (float)RingSegments * Mathf.PI * 2f;
+                            float c = Mathf.Cos(phi) * radius;
+                            float sn = Mathf.Sin(phi) * radius;
+                            Vector3 local = axis == 0 ? new Vector3(0f, c, sn) : axis == 1 ? new Vector3(c, 0f, sn) : new Vector3(c, sn, 0f);
+                            Vector3 point = center + rotation * local;
+                            if (s > 0)
+                                Add(previous, point, color);
+                            previous = point;
+                        }
+                    }
+                }
+            }
+        }
+
+        private static Vector3 BoxCorner(int index, Vector3 half) =>
+            new((index & 1) == 0 ? -half.x : half.x, (index & 2) == 0 ? -half.y : half.y, (index & 4) == 0 ? -half.z : half.z);
 
         private static void DrawCross(Vector3 center, float size, Color color)
         {
@@ -266,6 +382,7 @@ namespace Fixer33.Perception.Vision
             SetHooked(false);
             _enabled = false;
             _gameView = false;
+            _lightRays = false;
             Lines.Clear();
             LosScratch.Clear();
             PathScratch.Clear();
