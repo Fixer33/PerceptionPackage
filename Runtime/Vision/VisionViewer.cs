@@ -21,6 +21,12 @@ namespace Fixer33.Perception.Vision
         [Tooltip("Targets of these factions are skipped (cheap culling; relevance is the game's job). Up to 64 factions.")]
         [SerializeField] private List<Faction> _ignoredFactions = new();
 
+        [Tooltip("Objects (bodies, open doors, items; VisionTarget kind Object) are not scanned at all: nothing in Visible, nothing noticed.")]
+        [SerializeField] private bool _ignoreObjects;
+
+        [Tooltip("Objects of these categories are noticed; the others are not scanned (an object without a category is skipped too). Empty = every category. Up to 64 categories.")]
+        [SerializeField] private List<VisionCategory> _noticeCategories = new();
+
         [Tooltip("Seconds between scans, 0 = every world tick. Each viewer starts at its own offset so scans spread over frames.")]
         [SerializeField, Min(0f)] private float _scanInterval = 0.1f;
 
@@ -99,6 +105,81 @@ namespace Fixer33.Perception.Vision
         }
 
         public IReadOnlyList<Faction> IgnoredFactions => _ignoredFactions;
+
+        /// <summary>
+        /// Objects are skipped entirely (default false): they are not scanned, never in <see cref="Visible"/>, never noticed. Characters are not
+        /// affected.
+        /// </summary>
+        public bool IgnoreObjects
+        {
+            get => _ignoreObjects;
+            set => _ignoreObjects = value;
+        }
+
+        /// <summary>
+        /// The object categories this viewer notices (empty = every category). With categories listed, an object of another category, or one without
+        /// a category, is skipped like an ignored faction: not scanned, not in <see cref="Visible"/>. Change them with <see cref="AddNoticeCategory"/>.
+        /// </summary>
+        public IReadOnlyList<VisionCategory> NoticeCategories => _noticeCategories;
+
+        public void AddNoticeCategory(VisionCategory category)
+        {
+            if (category == null || _noticeCategories.Contains(category))
+                return;
+            _noticeCategories.Add(category);
+        }
+
+        public void RemoveNoticeCategory(VisionCategory category) => _noticeCategories.Remove(category);
+
+        public void ClearNoticeCategories() => _noticeCategories.Clear();
+
+        /// <summary>
+        /// True when this viewer skips <paramref name="target"/> because it is an object it does not notice (<see cref="IgnoreObjects"/>, <see cref="NoticeCategories"/>).
+        /// Compared by reference, like <see cref="StealthZone.Affects"/>: no 64-category limit and no stale bit when a destroyed category's id is reused.
+        /// A list with only empty or destroyed slots notices every category. The scan job's mask is only a cheap first cut; this is the exact answer.
+        /// </summary>
+        public bool IgnoresObject(VisionTarget target)
+        {
+            if (target == null || !target.IsObject)
+                return false;
+            if (_ignoreObjects)
+                return true;
+
+            VisionCategory category = target.Category;
+            bool anyListed = false;
+            for (int i = 0; i < _noticeCategories.Count; i++)
+            {
+                VisionCategory listed = _noticeCategories[i];
+                if (listed == null)
+                    continue;
+                if (category != null && listed == category)
+                    return false;
+                anyListed = true;
+            }
+
+            return anyListed;
+        }
+
+        /// <summary>
+        /// The mask the scan job culls object categories with (0 = every category), made again for every scan from the live listed categories, so
+        /// it never holds the bit of a destroyed one. It can only let too much through (a category id above 64 matches every mask): the results
+        /// drop those with <see cref="IgnoresObject"/>.
+        /// </summary>
+        internal ulong ObjectCategoryMask
+        {
+            get
+            {
+                ulong mask = 0UL;
+                for (int i = 0; i < _noticeCategories.Count; i++)
+                {
+                    VisionCategory category = _noticeCategories[i];
+                    if (category != null)
+                        mask |= category.MaskBit;
+                }
+
+                return mask;
+            }
+        }
 
         /// <summary>
         /// The target that belongs to this viewer (the AI's own body), never seen by it. Found once in this object or its parents; set it
@@ -244,6 +325,7 @@ namespace Fixer33.Perception.Vision
                 IdMask.WarnIfOver(id, faction);
                 _ignoredMask |= IdMask.Bit(id);
             }
+
         }
 
         /// <summary>
@@ -322,8 +404,8 @@ namespace Fixer33.Perception.Vision
                 if (!_los.Remove(target, out VisionLosRecord record))
                     continue;
 
-                if (record.WasVisible)
-                    _droppedVisible.Add(target); // reported as lost by the next rebuild
+                if (record.WasCharacter)
+                    _droppedVisible.Add(target); // reported as lost by the next rebuild (objects have no lost event)
                 VisionLosPool.ReleaseRecord(record);
             }
 

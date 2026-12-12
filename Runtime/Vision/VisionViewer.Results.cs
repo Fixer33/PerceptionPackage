@@ -22,6 +22,18 @@ namespace Fixer33.Perception.Vision
         private readonly List<VisibleTarget> _visible = new(InitialTargets);
         private readonly List<VisibleTarget> _seenBuffer = new(InitialTargets);
         private readonly List<VisionTarget> _lostBuffer = new(InitialTargets);
+        private readonly List<VisibleTarget> _noticedBuffer = new(InitialTargets);
+
+        /// <summary>Objects the viewer has noticed and the <see cref="VisionTarget.StateVersion"/> it noticed them in. Sized for a room's worth of objects; grows only past its high-water mark.</summary>
+        private readonly Dictionary<VisionTarget, int> _noticed = new(InitialNoticed);
+
+        private readonly List<VisionTarget> _noticedScratch = new(InitialNoticed);
+        private const int InitialNoticed = 32;
+        private const int PruneEvery = 64;
+        private int _rebuildsSincePrune;
+        private int _visibleCharacters;
+        private bool _dispatching;
+        private bool _clearAfterDispatch;
 
         /// <summary>Targets that were in <see cref="Visible"/> whose pair was dropped since the last rebuild (they left the cones): the next rebuild reports them lost.</summary>
         private readonly List<VisionTarget> _droppedVisible = new(InitialTargets);
@@ -56,6 +68,53 @@ namespace Fixer33.Perception.Vision
         /// </summary>
         public IReadOnlyList<VisibleTarget> Visible => _visible;
 
+        /// <summary>
+        /// An object (<see cref="VisionTarget.Kind"/> Object) was noticed: its clarity reached its <see cref="VisionTarget.NoticeThreshold"/> and this
+        /// viewer has not noticed it in its current <see cref="VisionTarget.StateVersion"/> yet. Fires once per viewer and state, after the scan that
+        /// showed it; not again while the object stays in view, nor when it leaves and returns, until <see cref="VisionTarget.MarkChanged"/> or
+        /// <see cref="Forget"/>. Objects fire this and the <see cref="Sink"/> (once), never <see cref="TargetSeen"/> / <see cref="TargetLost"/>.
+        /// </summary>
+        public event Action<VisibleTarget> ObjectNoticed;
+
+        /// <summary>True when this viewer has noticed <paramref name="target"/> in its current state (<see cref="VisionTarget.StateVersion"/>). False after <see cref="VisionTarget.MarkChanged"/>.</summary>
+        public bool HasNoticed(VisionTarget target) =>
+            target != null && _noticed.TryGetValue(target, out int version) && version == target.StateVersion;
+
+        /// <summary>Objects this viewer remembers having noticed (destroyed ones are dropped first).</summary>
+        public int NoticedCount
+        {
+            get
+            {
+                PruneNoticed();
+                return _noticed.Count;
+            }
+        }
+
+        /// <summary>The viewer forgets that it noticed <paramref name="target"/>: it is noticed again at the next scan that shows it clearly enough. False when it was not remembered.</summary>
+        public bool Forget(VisionTarget target) => target != null && _noticed.Remove(target);
+
+        /// <summary>The viewer forgets every object it noticed (a pooled viewer reused by another AI, a new level).</summary>
+        public void ForgetAll() => _noticed.Clear();
+
+        /// <summary>Drops the objects that were destroyed from the memory (a few times a minute on its own; the count property does it first).</summary>
+        private void PruneNoticed()
+        {
+            _rebuildsSincePrune = 0;
+            if (_noticed.Count == 0)
+                return;
+
+            _noticedScratch.Clear();
+            foreach (KeyValuePair<VisionTarget, int> pair in _noticed)
+            {
+                if (pair.Key == null)
+                    _noticedScratch.Add(pair.Key);
+            }
+
+            for (int i = 0; i < _noticedScratch.Count; i++)
+                _noticed.Remove(_noticedScratch[i]);
+            _noticedScratch.Clear();
+        }
+
         /// <summary>A visible target appears (it was not in <see cref="Visible"/> after the previous scan). Fires once while it stays visible.</summary>
         public event Action<VisibleTarget> TargetSeen;
 
@@ -78,13 +137,18 @@ namespace Fixer33.Perception.Vision
             return false;
         }
 
-        /// <summary>The visible target with the highest clarity; false when none is visible.</summary>
-        public bool TryGetClearest(out VisibleTarget result)
+        /// <summary>The visible character with the highest clarity (objects are not considered); false when none is visible.</summary>
+        public bool TryGetClearest(out VisibleTarget result) => TryGetClearest(VisionTargetKind.Character, out result);
+
+        /// <summary>The visible target of <paramref name="kind"/> with the highest clarity; false when none is visible.</summary>
+        public bool TryGetClearest(VisionTargetKind kind, out VisibleTarget result)
         {
             result = default;
             bool found = false;
             for (int i = 0; i < _visible.Count; i++)
             {
+                if (_visible[i].Kind != kind)
+                    continue;
                 if (!found || _visible[i].Clarity > result.Clarity)
                 {
                     result = _visible[i];
@@ -104,18 +168,24 @@ namespace Fixer33.Perception.Vision
         /// <summary>Rebuilds <see cref="Visible"/> from the committed line-of-sight results, fires the events and feeds the sink.</summary>
         internal void RebuildVisible(VisionWorld world, bool lightOnly)
         {
+            if (_noticed.Count > 0 && ++_rebuildsSincePrune >= PruneEvery)
+                PruneNoticed();
+
             bool anyPair = _los != null && _los.Count > 0;
             if (!anyPair && _visible.Count == 0 && _droppedVisible.Count == 0)
                 return; // nothing seen before, nothing in a cone now
 
-            // One pass over the pairs: each record remembers whether its target was in the list last time (WasVisible), which is what tells a
-            // new sighting from a continuing one. Pairs dropped since then (EndLosScan) were visible: they are the first to be reported lost.
+            // One pass over the pairs: each record remembers whether its target was in the list last time (WasVisible), and whether as a
+            // character (WasCharacter), which is what tells a new sighting from a continuing one. Pairs dropped since then (EndLosScan) were visible: they are the first to be reported lost.
             _seenBuffer.Clear();
             _lostBuffer.Clear();
+            _noticedBuffer.Clear();
             for (int i = 0; i < _droppedVisible.Count; i++)
-                _lostBuffer.Add(_droppedVisible[i]);
+                _lostBuffer.Add(_droppedVisible[i]); // only characters are dropped into it (objects have no lost event)
+
             _droppedVisible.Clear();
             _visible.Clear();
+            _visibleCharacters = 0;
 
             if (anyPair)
             {
@@ -123,8 +193,11 @@ namespace Fixer33.Perception.Vision
                 foreach (VisionLosRecord record in _los.Values)
                 {
                     bool visible = false;
+                    bool character = false;
                     bool waiting = false;
-                    if (record.CommittedId > 0 && record.Target != null)
+                    // An object this viewer does not notice is not in the results, whatever the scan job let through: its mask is a cheap first
+                    // cut (category ids above 64 pass it) and the filters may have changed since the scan.
+                    if (record.CommittedId > 0 && record.Target != null && !IgnoresObject(record.Target))
                     {
                         // Light on the target is the world's, shared by all viewers; a target never measured yet is held back (waiting) until it is.
                         ClarityLight light = world.ResolveLight(this, record.Target, record.VisibleMask, _profile, out waiting);
@@ -141,8 +214,15 @@ namespace Fixer33.Perception.Vision
                             {
                                 visible = true;
                                 _visible.Add(result);
-                                if (!record.WasVisible)
-                                    _seenBuffer.Add(result);
+                                if (result.Kind == VisionTargetKind.Object)
+                                    NoteObject(in result);
+                                else
+                                {
+                                    character = true;
+                                    _visibleCharacters++;
+                                    if (!record.WasCharacter)
+                                        _seenBuffer.Add(result); // new, or an object that became a character in view
+                                }
                             }
                         }
                     }
@@ -150,42 +230,92 @@ namespace Fixer33.Perception.Vision
                     if (waiting)
                         continue; // neither seen nor lost: decided when its light arrives
 
-                    if (!visible && record.WasVisible)
-                        _lostBuffer.Add(record.Target); // clarity 0, or the target was destroyed
+                    if (!character && record.WasCharacter)
+                        _lostBuffer.Add(record.Target); // clarity 0, destroyed, filtered, or a character that became an object in view
                     record.WasVisible = visible;
+                    record.WasCharacter = character;
                 }
             }
 
             Dispatch(lightOnly);
         }
 
-        /// <summary>Forgets what was visible (the viewer is disabled): every visible target is lost.</summary>
+        /// <summary>An object is in view: it is noticed (once per state) when its clarity reaches its threshold. Marked at once, so a handler may call <see cref="Forget"/>.</summary>
+        private void NoteObject(in VisibleTarget seen)
+        {
+            VisionTarget target = seen.Target;
+            if (seen.Clarity < target.NoticeThreshold)
+                return;
+
+            int version = target.StateVersion;
+            if (_noticed.TryGetValue(target, out int noticedVersion) && noticedVersion == version)
+                return;
+
+            _noticed[target] = version;
+            _noticedBuffer.Add(seen);
+        }
+
+        /// <summary>Forgets what was visible (the viewer is disabled): every visible character is lost. What it noticed stays remembered (<see cref="ForgetAll"/>).</summary>
         private void ClearVisible()
         {
+            if (_dispatching)
+            {
+                _clearAfterDispatch = true; // a handler disabled the viewer: finish announcing this rebuild first, then clear
+                return;
+            }
+
             if (_visible.Count == 0)
                 return;
 
             _seenBuffer.Clear();
             _lostBuffer.Clear();
+            _noticedBuffer.Clear();
             for (int i = 0; i < _visible.Count; i++)
-                _lostBuffer.Add(_visible[i].Target);
+            {
+                if (_visible[i].Kind != VisionTargetKind.Object)
+                    _lostBuffer.Add(_visible[i].Target);
+            }
+
             _visible.Clear();
+            _visibleCharacters = 0;
             _droppedVisible.Clear();
             Dispatch();
         }
 
         private void Dispatch(bool onlyNew = false)
         {
-            // Copy what to announce first: a handler may disable the viewer or ask for new results.
+            _dispatching = true;
+            try
+            {
+                DispatchBuffers(onlyNew);
+            }
+            finally
+            {
+                _dispatching = false;
+            }
+
+            if (_clearAfterDispatch)
+            {
+                _clearAfterDispatch = false;
+                ClearVisible(); // even if it was enabled again meanwhile: its pairs are gone, so it starts over with lost, then seen
+            }
+        }
+
+        private void DispatchBuffers(bool onlyNew)
+        {
+            // A handler may disable the viewer (ClearVisible waits until this returns: the buffers are not touched meanwhile).
             int seen = _seenBuffer.Count;
             int lost = _lostBuffer.Count;
-            if (seen == 0 && lost == 0 && (_sink == null || _visible.Count == 0 || onlyNew))
+            int noticed = _noticedBuffer.Count;
+            if (seen == 0 && lost == 0 && noticed == 0 && (_sink == null || _visibleCharacters == 0 || onlyNew))
                 return;
 
             for (int i = 0; i < seen; i++)
                 TargetSeen?.Invoke(_seenBuffer[i]);
             for (int i = 0; i < lost; i++)
                 TargetLost?.Invoke(_lostBuffer[i]);
+            for (int i = 0; i < noticed; i++)
+                ObjectNoticed?.Invoke(_noticedBuffer[i]);
 
             if (_sink != null)
             {
@@ -202,9 +332,18 @@ namespace Fixer33.Perception.Vision
                 {
                     for (int i = 0; i < _visible.Count; i++)
                     {
+                        if (_visible[i].Kind == VisionTargetKind.Object)
+                            continue; // objects reach the sink once, when they are noticed
                         Stimulus stimulus = _visible[i].ToStimulus();
                         _sink.Receive(in stimulus);
                     }
+                }
+
+                // The vision stimulus of a noticed object: Source = the target (its Category is the VisionCategory), Strength = clarity.
+                for (int i = 0; i < noticed; i++)
+                {
+                    Stimulus stimulus = _noticedBuffer[i].ToStimulus();
+                    _sink.Receive(in stimulus);
                 }
             }
         }

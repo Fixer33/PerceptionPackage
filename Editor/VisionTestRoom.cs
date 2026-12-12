@@ -15,6 +15,11 @@ namespace Fixer33.Perception.Editor
     /// chest carry 4/7 of the weight, so "only the head over a crate" is 2/7 and "head and chest over a crate" is 4/7. It has a capsule
     /// collider (0.3 m radius, 1.8 m tall), like a character's, which counts as the target itself, never as a blocker of its own points.
     /// </para>
+    /// <para>
+    /// Objects (design 7.0, "Objects as built"): <see cref="AddBody"/> (a body lying on the floor with the humanoid's weights along its length, total 7),
+    /// <see cref="AddDoor"/> (an open door leaf, 3 points) and <see cref="AddItem"/> (a small thing on the floor, one point). All are
+    /// <see cref="VisionTargetKind.Object"/> targets with their own collider, which counts as the target itself.
+    /// </para>
     /// </summary>
     internal sealed class VisionTestRoom
     {
@@ -36,6 +41,20 @@ namespace Fixer33.Perception.Editor
             ("Hand R", 0.9f, 0.35f, 0.5f),
             ("Feet", 0.1f, 0f, 1f),
         };
+
+        /// <summary>The body's points along its length (+Z of the body, head end first): name, metres along, metres to the side, weight. At <see cref="ObjectHeight"/> above the floor.</summary>
+        public static readonly (string Name, float Along, float Side, float Weight)[] BodyPoints =
+        {
+            ("Head", 0.85f, 0f, 2f),
+            ("Chest", 0.4f, 0f, 2f),
+            ("Pelvis", 0f, 0f, 1f),
+            ("Hand L", 0.2f, -0.3f, 0.5f),
+            ("Hand R", 0.2f, 0.3f, 0.5f),
+            ("Feet", -0.85f, 0f, 1f),
+        };
+
+        /// <summary>Height of the points of a body and an item above the floor.</summary>
+        public const float ObjectHeight = 0.15f;
 
         public Transform Root { get; private set; }
         public PerceptionMaterialData Concrete { get; private set; }
@@ -186,6 +205,87 @@ namespace Fixer33.Perception.Editor
 
             Targets.Add(target);
             return target;
+        }
+
+        /// <summary>
+        /// A body lying on the floor at <paramref name="floorPosition"/> (room space), its length (head end first) along the direction
+        /// <paramref name="yaw"/> degrees about Y from +Z: a <see cref="VisionTargetKind.Object"/> target with the six <see cref="BodyPoints"/>.
+        /// </summary>
+        public VisionTarget AddBody(Vector3 floorPosition, float yaw = 0f, string name = "Body", VisionCategory category = null)
+        {
+            var root = NewObject(name, floorPosition, yaw, category);
+            var body = GameObject.CreatePrimitive(PrimitiveType.Capsule);
+            body.name = "Lying";
+            body.transform.SetParent(root.transform, false);
+            body.transform.localPosition = new Vector3(0f, 0.2f, 0f);
+            body.transform.localRotation = Quaternion.Euler(90f, 0f, 0f);
+            body.transform.localScale = new Vector3(0.4f, 0.95f, 0.4f);
+            ApplyVisual(body, "body");
+
+            var target = root.GetComponent<VisionTarget>();
+            foreach ((string pointName, float along, float side, float weight) in BodyPoints)
+            {
+                var point = new GameObject(pointName).transform;
+                point.SetParent(root.transform, false);
+                point.localPosition = new Vector3(side, ObjectHeight, along);
+                target.AddPoint(point, weight);
+            }
+
+            return target;
+        }
+
+        /// <summary>An open door leaf (0.9 m wide, 2 m high, turned <paramref name="yaw"/> degrees about Y) standing at <paramref name="floorPosition"/>: an object with 3 points (top 1, middle 2, bottom 1).</summary>
+        public VisionTarget AddDoor(Vector3 floorPosition, float yaw = 90f, string name = "Open Door", VisionCategory category = null)
+        {
+            var root = NewObject(name, floorPosition, yaw, category);
+            var leaf = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            leaf.name = "Leaf";
+            leaf.transform.SetParent(root.transform, false);
+            leaf.transform.localPosition = new Vector3(0f, 1f, 0f);
+            leaf.transform.localScale = new Vector3(0.9f, 2f, 0.05f);
+            ApplyVisual(leaf, "crate");
+
+            var target = root.GetComponent<VisionTarget>();
+            foreach ((string pointName, float height, float weight) in new[] { ("Top", 1.8f, 1f), ("Middle", 1f, 2f), ("Bottom", 0.3f, 1f) })
+            {
+                var point = new GameObject(pointName).transform;
+                point.SetParent(root.transform, false);
+                point.localPosition = new Vector3(0f, height, 0f);
+                target.AddPoint(point, weight);
+            }
+
+            return target;
+        }
+
+        /// <summary>A small item (0.3 m cube) on the floor at <paramref name="floorPosition"/>: an object with one point in the middle.</summary>
+        public VisionTarget AddItem(Vector3 floorPosition, string name = "Item", VisionCategory category = null)
+        {
+            var root = NewObject(name, floorPosition, 0f, category);
+            var cube = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            cube.name = "Thing";
+            cube.transform.SetParent(root.transform, false);
+            cube.transform.localPosition = new Vector3(0f, ObjectHeight, 0f);
+            cube.transform.localScale = Vector3.one * 0.3f;
+            ApplyVisual(cube, "crate");
+
+            var point = new GameObject("Point").transform;
+            point.SetParent(root.transform, false);
+            point.localPosition = new Vector3(0f, ObjectHeight, 0f);
+            root.GetComponent<VisionTarget>().AddPoint(point, 1f);
+            return root.GetComponent<VisionTarget>();
+        }
+
+        private GameObject NewObject(string name, Vector3 floorPosition, float yaw, VisionCategory category)
+        {
+            var root = new GameObject(name);
+            root.transform.SetParent(Root, false);
+            root.transform.localPosition = floorPosition;
+            root.transform.localRotation = Quaternion.Euler(0f, yaw, 0f);
+            var target = root.AddComponent<VisionTarget>();
+            target.Kind = VisionTargetKind.Object;
+            target.Category = category;
+            Targets.Add(target);
+            return root;
         }
 
         /// <summary>A viewer standing at <paramref name="floorPosition"/> (room space) turned <paramref name="yaw"/> degrees about Y, eyes at <see cref="EyeHeight"/>.</summary>

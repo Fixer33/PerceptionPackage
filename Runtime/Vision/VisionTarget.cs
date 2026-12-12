@@ -26,9 +26,24 @@ namespace Fixer33.Perception.Vision
         public float Weight => _weight;
     }
 
+    /// <summary>What a <see cref="VisionTarget"/> is: a character is reported while it is visible, an object is noticed once per state.</summary>
+    public enum VisionTargetKind : byte
+    {
+        /// <summary>Something that acts (a guard, the player): <see cref="VisionViewer.TargetSeen"/> / <see cref="VisionViewer.TargetLost"/> while it is in view.</summary>
+        Character = 0,
+
+        /// <summary>
+        /// Something that is found (a body, an open door, a misplaced item): in <see cref="VisionViewer.Visible"/> while in view, and
+        /// <see cref="VisionViewer.ObjectNoticed"/> fires once per viewer and <see cref="VisionTarget.StateVersion"/>. No seen / lost events.
+        /// </summary>
+        Object = 1,
+    }
+
     /// <summary>
     /// Something that can be seen (design 7.0): a faction, weighted test points and a <see cref="Visibility"/> multiplier. Enabled targets
     /// are listed in <see cref="All"/>; no physics overlap is used to find them. Without points the target's own transform is the one point.
+    /// With <see cref="Kind"/> Object it is a thing to be found (design 7.0, "Objects as built"): same cones, rays, light and stealth zones,
+    /// same clarity, plus a <see cref="NoticeThreshold"/> and a <see cref="StateVersion"/> that decide when a viewer notices it again.
     /// </summary>
     [AddComponentMenu("Fixer33/Perception/Vision Target")]
     public sealed class VisionTarget : MonoBehaviour
@@ -43,6 +58,17 @@ namespace Fixer33.Perception.Vision
 
         [Tooltip("Multiplier of how visible this target is: 1 normal, 0 invisible (a hiding place, a cloak). 0 takes the target out of vision scans.")]
         [SerializeField, Range(0f, 1f)] private float _visibility = 1f;
+
+        [Tooltip("Character: reported with TargetSeen / TargetLost. Object (a body, an open door, a misplaced item): noticed once per viewer and state (ObjectNoticed).")]
+        [SerializeField] private VisionTargetKind _kind;
+
+        [Tooltip("Optional label of an object (body, open door, item). Identity only: viewers can list the categories they notice.")]
+        [SerializeField] private VisionCategory _category;
+
+        [Tooltip("Objects: the clarity a viewer needs to notice it (clarity is parts x distance x cone x light x stealth, so a half-hidden or dark object needs a closer look).")]
+        [SerializeField, Range(0f, 1f)] private float _noticeThreshold = 0.25f;
+
+        private int _stateVersion;
 
         private bool _registered;
 
@@ -74,6 +100,39 @@ namespace Fixer33.Perception.Vision
                 _visibility = value;
             }
         }
+
+        /// <summary>Character (default) or Object; see <see cref="VisionTargetKind"/>. Safe to read on a destroyed target.</summary>
+        public VisionTargetKind Kind
+        {
+            get => _kind;
+            set => _kind = value;
+        }
+
+        /// <summary>True for <see cref="VisionTargetKind.Object"/>.</summary>
+        public bool IsObject => _kind == VisionTargetKind.Object;
+
+        /// <summary>The label of an object (null = none). Identity only; viewers can filter by it (<see cref="VisionViewer.NoticeCategories"/>).</summary>
+        public VisionCategory Category
+        {
+            get => _category;
+            set => _category = value;
+        }
+
+        /// <summary>0..1: the clarity at which a viewer notices this object (default 0.25). Characters ignore it.</summary>
+        public float NoticeThreshold
+        {
+            get => _noticeThreshold;
+            set => _noticeThreshold = Mathf.Clamp01(value);
+        }
+
+        /// <summary>
+        /// The state of an object as far as viewers care (starts at 0). A viewer notices an object once per state: game code calls
+        /// <see cref="MarkChanged"/> when it changes in a way worth noticing again (the door opened again, the body moved, the item misplaced).
+        /// </summary>
+        public int StateVersion => _stateVersion;
+
+        /// <summary>The object changed: every viewer may notice it again (<see cref="StateVersion"/> goes up).</summary>
+        public void MarkChanged() => _stateVersion++;
 
         /// <summary>The configured points; empty means "this transform".</summary>
         public IReadOnlyList<VisionPoint> Points => _points;

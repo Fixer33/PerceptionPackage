@@ -49,6 +49,7 @@ namespace Fixer33.Perception.Vision
         private NativeArray<ViewerData> _viewerData;
         private NativeArray<PointData> _pointData;
         private NativeArray<ulong> _targetFactionBits;
+        private NativeArray<TargetKindData> _targetKinds;
         private NativeArray<VisionCandidate> _candidates;
         private NativeArray<int> _counts;
         private NativeArray<byte> _accepted;
@@ -267,6 +268,12 @@ namespace Fixer33.Perception.Vision
                     VisionTarget target = _batchTargets[t];
                     Faction faction = target.Faction;
                     _targetFactionBits[t] = faction != null ? IdMask.Bit(faction.Id) : 0UL;
+                    VisionCategory category = target.Category;
+                    _targetKinds[t] = new TargetKindData
+                    {
+                        IsObject = target.IsObject ? (byte)1 : (byte)0,
+                        CategoryBits = target.IsObject && category != null ? category.MaskBit : 0UL,
+                    };
                     int pointTotal = target.PointCount;
                     for (int p = 0; p < pointTotal; p++)
                     {
@@ -284,7 +291,8 @@ namespace Fixer33.Perception.Vision
                     VisionTarget self = viewer.Self;
                     int selfIndex = self != null && self.SnapshotStamp == _stamp ? self.SnapshotIndex : -1;
                     Transform eye = viewer.Eye;
-                    _viewerData[i] = ViewerData.Make(viewer.Profile, eye.position, eye.rotation, viewer.IgnoredMask, selfIndex);
+                    _viewerData[i] = ViewerData.Make(viewer.Profile, eye.position, eye.rotation, viewer.IgnoredMask, selfIndex,
+                        viewer.IgnoreObjects, viewer.ObjectCategoryMask);
                     viewer.NoteScanned();
                 }
             }
@@ -323,6 +331,7 @@ namespace Fixer33.Perception.Vision
                 Viewers = _viewerData,
                 Points = _pointData,
                 TargetFactionBits = _targetFactionBits,
+                TargetKinds = _targetKinds,
                 Candidates = _candidates,
                 Counts = _counts,
                 PointCount = count,
@@ -433,6 +442,14 @@ namespace Fixer33.Perception.Vision
                 NativeAllocations++;
             }
 
+            if (!_targetKinds.IsCreated || _targetKinds.Length < targets)
+            {
+                if (_targetKinds.IsCreated)
+                    _targetKinds.Dispose();
+                _targetKinds = new NativeArray<TargetKindData>(math.max(16, math.ceilpow2(targets)), Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
+                NativeAllocations++;
+            }
+
             if (!_pointData.IsCreated || _pointData.Length < points)
             {
                 if (_pointData.IsCreated)
@@ -474,6 +491,8 @@ namespace Fixer33.Perception.Vision
                 _pointData.Dispose();
             if (_targetFactionBits.IsCreated)
                 _targetFactionBits.Dispose();
+            if (_targetKinds.IsCreated)
+                _targetKinds.Dispose();
             if (_candidates.IsCreated)
                 _candidates.Dispose();
             if (_counts.IsCreated)

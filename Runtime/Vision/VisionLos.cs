@@ -166,6 +166,13 @@ namespace Fixer33.Perception.Vision
         /// <summary>The viewer's <see cref="VisionViewer.Visible"/> list held this target after its last rebuild (what decides seen / lost events).</summary>
         public bool WasVisible;
 
+        /// <summary>
+        /// The target was in <see cref="VisionViewer.Visible"/> as a character after the last rebuild (announced with TargetSeen, owed a TargetLost).
+        /// Kept apart from <see cref="WasVisible"/> so a target whose <see cref="VisionTarget.Kind"/> changes while in view (a guard goes down
+        /// and becomes a body, the body gets up) is lost / seen as a character.
+        /// </summary>
+        public bool WasCharacter;
+
         public float[] Transmission = new float[VisionTargetLos.MaxPoints];
         public Collider[] Blocker = new Collider[VisionTargetLos.MaxPoints];
 
@@ -232,6 +239,7 @@ namespace Fixer33.Perception.Vision
             record.InFlight = 0;
             record.TouchedScan = 0;
             record.WasVisible = false;
+            record.WasCharacter = false;
             Array.Clear(record.Transmission, 0, record.Transmission.Length);
             Array.Clear(record.Blocker, 0, record.Blocker.Length);
             return record;

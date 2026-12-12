@@ -378,6 +378,86 @@ namespace Fixer33.Perception.Tests
             Assert.That(Explain(viewer, target).Points[0].StealthZones[0].State, Is.EqualTo(StealthZoneState.TooClose));
         }
 
+        // ---- objects (design 7.0, "Objects as built"): a body is noticed once, when its clarity reaches the threshold -----------------------
+
+        [Test]
+        public void Scenario_BodyInPlainView_IsNoticedOnce()
+        {
+            VisionViewer viewer = Viewer();
+            VisionTarget body = _room.AddBody(new Vector3(0f, 0f, 4f));
+            int noticed = 0;
+            viewer.ObjectNoticed += _ => noticed++;
+
+            VisibleTarget seen = Scan(viewer, body);
+            _world.Tick();
+            _world.Tick();
+
+            Assert.That(seen.Clarity, Is.GreaterThan(0.8f), "all six points in the open, 4 m away");
+            Assert.That(noticed, Is.EqualTo(1), "seen for three scans, noticed once");
+            Assert.That(viewer.HasNoticed(body), Is.True);
+            VisionExplanation x = Explain(viewer, body);
+            Assert.That(x.Verdict, Is.EqualTo(VisionVerdict.Seen));
+            Assert.That(x.Noticed, Is.True);
+        }
+
+        /// <summary>A crate edge 0.2 m to the right of the viewer's line: the head, chest and hands of a body 4 m away show past it, pelvis and feet do not.</summary>
+        private VisionTarget BodyBehindCrateEdge()
+        {
+            _room.AddCrate(2f, 1.2f, -0.6f);
+            return _room.AddBody(new Vector3(0.4f, 0f, 4f), 90f);
+        }
+
+        [Test]
+        public void Scenario_BodyBehindACrateEdge_InTheDark_IsNotNoticedUntilLit()
+        {
+            _world.AmbientLevel = 0f;
+            VisionViewer viewer = Viewer();
+            VisionTarget body = BodyBehindCrateEdge();
+            PerceptionLight lamp = _room.AddLamp(new Vector3(0.4f, 2.6f, 4f), name: "Lamp");
+            lamp.IsOn = false;
+            int noticed = 0;
+            viewer.ObjectNoticed += _ => noticed++;
+
+            VisibleTarget dark = Scan(viewer, body);
+            Assert.That(dark.Visible, Is.True, "part of it shows past the crate, even in the dark");
+            Assert.That(dark.Factors.Parts, Is.InRange(0.3f, 0.9f), $"only part of it: {dark.Factors.Parts}");
+            Assert.That(dark.Clarity, Is.LessThan(body.NoticeThreshold), $"too faint to notice: {dark.Clarity}");
+            Assert.That(noticed, Is.EqualTo(0));
+            Assert.That(Explain(viewer, body).Noticed, Is.False);
+
+            lamp.IsOn = true;
+            _world.Tick();
+            _world.Tick();
+            viewer.TryGetVisible(body, out VisibleTarget lit);
+            Assert.That(lit.Clarity, Is.GreaterThanOrEqualTo(body.NoticeThreshold), $"lit: {lit.Clarity}");
+            Assert.That(noticed, Is.EqualTo(1), "noticed as soon as the light is on");
+            VisionExplanation x = Explain(viewer, body);
+            Assert.That(x.Points[5].Verdict, Is.EqualTo(VisionVerdict.Blocked), "the feet are behind the crate");
+        }
+
+        [Test]
+        public void Scenario_BodyBehindACrateEdge_InTheDark_IsNoticedOnceYouAreCloser()
+        {
+            _world.AmbientLevel = 0f;
+            VisionViewer viewer = Viewer();
+            VisionTarget body = BodyBehindCrateEdge();
+            int noticed = 0;
+            viewer.ObjectNoticed += _ => noticed++;
+
+            Scan(viewer, body);
+            Assert.That(noticed, Is.EqualTo(0), "dark, 4 m away, partly hidden");
+
+            // Step to the side and forward: past the crate, the body is a couple of metres away and the close-range rule lifts the darkness.
+            viewer.transform.position = new Vector3(0.4f, 0f, 2.2f);
+            _world.Tick();
+            _world.Tick();
+
+            viewer.TryGetVisible(body, out VisibleTarget close);
+            Assert.That(close.Factors.Light, Is.GreaterThan(0.5f), $"close range: {close.Factors.Light}");
+            Assert.That(close.Clarity, Is.GreaterThanOrEqualTo(body.NoticeThreshold), $"close: {close.Clarity}");
+            Assert.That(noticed, Is.EqualTo(1));
+        }
+
         // ---- the other verdicts ----------------------------------------------------------------------------------------------------------
 
         [Test]

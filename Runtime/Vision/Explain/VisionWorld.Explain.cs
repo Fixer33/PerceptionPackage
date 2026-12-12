@@ -23,6 +23,12 @@ namespace Fixer33.Perception.Vision
                 return explanation;
             }
 
+            explanation.Kind = target.Kind;
+            explanation.Category = target.Category;
+            explanation.NoticeThreshold = target.NoticeThreshold;
+            explanation.StateVersion = target.StateVersion;
+            explanation.Noticed = viewer.HasNoticed(target);
+
             VisionConeProfile profile = viewer.Profile;
             int count = Mathf.Min(target.PointCount, VisionTargetLos.MaxPoints);
             var points = new List<VisionPointExplanation>(count);
@@ -33,6 +39,8 @@ namespace Fixer33.Perception.Vision
                 early = VisionVerdict.Self;
             else if (viewer.Ignores(target.Faction))
                 early = VisionVerdict.IgnoredFaction;
+            else if (viewer.IgnoresObject(target))
+                early = VisionVerdict.IgnoredObject;
             else if (target.Visibility <= 0f)
                 early = VisionVerdict.Invisible;
 

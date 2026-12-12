@@ -10,6 +10,9 @@ namespace Fixer33.Perception.Vision
     {
         public VisionTarget Target;
 
+        /// <summary>Character or Object (the target's kind when it was scanned).</summary>
+        public VisionTargetKind Kind;
+
         /// <summary>Clarity above 0: the viewer sees it.</summary>
         public bool Visible;
 
@@ -59,6 +62,7 @@ namespace Fixer33.Perception.Vision
             var result = new VisibleTarget
             {
                 Target = target,
+                Kind = target != null ? target.Kind : VisionTargetKind.Character,
                 Factors = factors,
                 Clarity = Mathf.Clamp01(factors.Total),
                 VisibleMask = input.VisibleMask,

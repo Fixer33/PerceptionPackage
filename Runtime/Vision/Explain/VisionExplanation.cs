@@ -24,6 +24,9 @@ namespace Fixer33.Perception.Vision
         /// <summary>The viewer ignores the target's faction.</summary>
         IgnoredFaction,
 
+        /// <summary>The target is an object the viewer does not notice (<see cref="VisionViewer.IgnoreObjects"/>, or its category is not in <see cref="VisionViewer.NoticeCategories"/>): it is not scanned.</summary>
+        IgnoredObject,
+
         /// <summary>The target is the viewer's own (it never sees itself).</summary>
         Self,
 
@@ -139,6 +142,23 @@ namespace Fixer33.Perception.Vision
 
         public VisionVerdict Verdict;
 
+        /// <summary>Character or Object (design 7.0, "Objects as built").</summary>
+        public VisionTargetKind Kind;
+
+        /// <summary>The target's category (objects; null = none).</summary>
+        public VisionCategory Category;
+
+        /// <summary>Objects: the clarity needed to notice it, and the state a viewer notices it in.</summary>
+        public float NoticeThreshold;
+
+        public int StateVersion;
+
+        /// <summary>Objects: this viewer has noticed the object in its current state (it will not fire <see cref="VisionViewer.ObjectNoticed"/> again until it changes).</summary>
+        public bool Noticed;
+
+        /// <summary>Objects: the clarity reaches <see cref="NoticeThreshold"/> now.</summary>
+        public bool AboveThreshold => Kind == VisionTargetKind.Object && Factors.Total >= NoticeThreshold;
+
         /// <summary>What the viewer's clarity model says for the latest line-of-sight result (all zero / one when there is none).</summary>
         public ClarityFactors Factors;
 
@@ -158,6 +178,15 @@ namespace Fixer33.Perception.Vision
             if (Verdict is VisionVerdict.Seen or VisionVerdict.Blocked or VisionVerdict.Pending)
                 text.Append(", clarity ").Append(Factors.Total.ToString("0.000"));
             text.AppendLine();
+            if (Kind == VisionTargetKind.Object)
+            {
+                text.Append("  object: category ").Append(Category != null ? Category.name : "(none)")
+                    .Append(", notice threshold ").Append(NoticeThreshold.ToString("0.00"))
+                    .Append(Verdict is VisionVerdict.Seen or VisionVerdict.Pending ? (AboveThreshold ? " (reached)" : " (not reached)") : "")
+                    .Append(", state ").Append(StateVersion).Append(Noticed ? ", noticed" : ", not noticed yet")
+                    .AppendLine();
+            }
+
             text.Append("  parts ").Append(Factors.Parts.ToString("0.00"))
                 .Append("  transmission ").Append(Factors.Transmission.ToString("0.00"))
                 .Append("  distance ").Append(Factors.Distance.ToString("0.00"))

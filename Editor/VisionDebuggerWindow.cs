@@ -171,7 +171,14 @@ namespace Fixer33.Perception.Editor
             string factors = x.Verdict is VisionVerdict.Seen or VisionVerdict.Blocked or VisionVerdict.Pending
                 ? $"  parts {f.Parts:0.00} trans {f.Transmission:0.00} dist {f.Distance:0.00} cone {f.Cone:0.00} vis {f.Visibility:0.00} light {f.Light:0.00}{(x.Light.Active ? $" ({x.Light.Cached:0.00} lx)" : "")} stealth {f.StealthZone:0.00}"
                 : "";
-            string text = $"<color={ColorOf(x.Verdict)}><b>{x.Verdict}</b></color>  {x.Target.name}  clarity {x.Clarity:0.00}{factors}";
+            string kind = "";
+            if (x.Kind == VisionTargetKind.Object)
+            {
+                string noticed = x.Noticed ? "noticed" : x.AboveThreshold ? "notices now" : "not noticed";
+                kind = $"  <color=#8ab4f0>[object{(x.Category != null ? " " + x.Category.name : "")}  threshold {x.NoticeThreshold:0.00}  {noticed}  state {x.StateVersion}]</color>";
+            }
+
+            string text = $"<color={ColorOf(x.Verdict)}><b>{x.Verdict}</b></color>  {x.Target.name}{kind}  clarity {x.Clarity:0.00}{factors}";
             bool open = _expanded.Contains(x.Target);
             bool now = GUILayout.Toggle(open, text, _rowStyle);
             if (now != open)
@@ -279,8 +286,11 @@ namespace Fixer33.Perception.Editor
                     if (seen.Target == null)
                         continue;
 
+                    string objectLine = seen.Kind == VisionTargetKind.Object
+                        ? $"object {(seen.Target.Category != null ? seen.Target.Category.name : "(no category)")}  threshold {seen.Target.NoticeThreshold:0.00}  {(viewer.HasNoticed(seen.Target) ? "noticed" : "not noticed")}\n"
+                        : "";
                     Handles.Label(seen.Position + Vector3.up * 2.1f,
-                        $"{seen.Target.name}  clarity {seen.Clarity:0.00}\n{seen.Cone}  parts {seen.Factors.Parts:0.00}  trans {seen.Factors.Transmission:0.00}  light {seen.Factors.Light:0.00}  stealth {seen.Factors.StealthZone:0.00}");
+                        $"{seen.Target.name}  clarity {seen.Clarity:0.00}\n{objectLine}{seen.Cone}  parts {seen.Factors.Parts:0.00}  trans {seen.Factors.Transmission:0.00}  light {seen.Factors.Light:0.00}  stealth {seen.Factors.StealthZone:0.00}");
                 }
             }
         }

@@ -45,27 +45,34 @@ namespace Fixer33.Perception.Editor
             sun.Type = PerceptionLightType.Directional;
             sun.Intensity = 1f;
 
+            var categories = new[]
+            {
+                SaveAsset(ScriptableObject.CreateInstance<VisionCategory>(), "Vision Category Body"),
+                SaveAsset(ScriptableObject.CreateInstance<VisionCategory>(), "Vision Category Open Door"),
+                SaveAsset(ScriptableObject.CreateInstance<VisionCategory>(), "Vision Category Item"),
+            };
+
             string[] names =
             {
                 "In front 3 m", "Half behind a crate", "Only the head over a crate", "In the periphery",
-                "Behind glass", "Behind a wall", "Out of range", "Behind the viewer", "Dark room with a lamp", "Tall grass",
+                "Behind glass", "Behind a wall", "Out of range", "Behind the viewer", "Dark room with a lamp", "Tall grass", "Objects",
             };
             for (int i = 0; i < names.Length; i++)
             {
                 VisionTestRoom room = VisionTestRoom.Build(new Vector3(i * CellSpacing, 0f, 0f), null, visuals, concrete, glass);
                 room.Root.name = $"Cell {i + 1}: {names[i]}";
-                BuildCell(room, i, profile);
+                BuildCell(room, i, profile, categories);
             }
 
             Camera.main.transform.SetPositionAndRotation(new Vector3(0f, 5f, -9f), Quaternion.Euler(20f, 0f, 0f));
             EditorSceneManager.SaveScene(scene, $"{SceneFolder}/Vision Test.unity");
             Selection.activeGameObject = worldGo;
             Debug.Log("[Perception] Vision test scene: one viewer per cell (debug lines on). Open Tools > Perception > Vision Debugger, press Play, " +
-                      "select a viewer; cell 9 is a dark room with a lamp (toggle Light rays in the debugger, switch the lamp's Is On while playing), the last one is tall grass (stealth zones). " +
+                      "select a viewer; cell 9 is a dark room with a lamp (toggle Light rays in the debugger, switch the lamp's Is On while playing), cell 10 is tall grass (stealth zones), the last one has objects (a body behind a crate edge, an open door, an item: noticed once per viewer, see Vision Debugger). " +
                       "Move a target or crate in the Scene view while playing.");
         }
 
-        private static void BuildCell(VisionTestRoom room, int cell, VisionConeProfile profile)
+        private static void BuildCell(VisionTestRoom room, int cell, VisionConeProfile profile, VisionCategory[] categories)
         {
             VisionViewer viewer = room.AddViewer(Vector3.zero, 0f, profile);
             viewer.DrawDebug = true;
@@ -110,6 +117,14 @@ namespace Fixer33.Perception.Editor
                     room.AddStealthBox(new Vector3(1.5f, 0.5f, 5f), new Vector3(2.4f, 1f, 2.4f), 0.3f, null, "Low Grass");
                     room.AddHumanoid(new Vector3(-1.5f, 0f, 5f), "Hidden in grass");
                     room.AddHumanoid(new Vector3(1.5f, 0f, 5f), "Head and chest out");
+                    break;
+                case 10:
+                    // Objects: a body lying on the floor behind a crate's edge (only part of it shows), an open door and an item in plain view.
+                    // Each is noticed once per viewer (the Vision Debugger shows "noticed"); call MarkChanged() on one while playing to have it noticed again.
+                    room.AddCrate(2f, 1.2f, -0.6f);
+                    room.AddBody(new Vector3(0.4f, 0f, 4f), 90f, "Body", categories[0]);
+                    room.AddDoor(new Vector3(-4f, 0f, 5f), 90f, "Open Door", categories[1]);
+                    room.AddItem(new Vector3(3f, 0f, 3f), "Misplaced Item", categories[2]);
                     break;
                 default:
                     room.AddHumanoid(new Vector3(0f, 0f, -3f));
