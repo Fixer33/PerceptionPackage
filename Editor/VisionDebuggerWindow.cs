@@ -1,0 +1,262 @@
+using System.Collections.Generic;
+using Fixer33.Perception.Vision;
+using UnityEditor;
+using UnityEngine;
+
+namespace Fixer33.Perception.Editor
+{
+    /// <summary>
+    /// Tools > Perception > Vision Debugger. Pick a viewer (follow the selection or use the dropdown) and, in Play Mode, see every target with
+    /// the verdict (<see cref="VisionVerdict"/>), the clarity and its factors; expand a row for what each test point did (cone, distance,
+    /// angle, line of sight, transmission, blocker, hops). The toolbar toggles the debug lines of the world (all viewers) and of the picked
+    /// viewer. Uses <see cref="VisionWorld.Explain"/>, which allocates: fine for a tool that only runs while the window is open.
+    /// </summary>
+    internal sealed class VisionDebuggerWindow : EditorWindow
+    {
+        private const double RepaintInterval = 0.15;
+        private const int MaxRows = 200;
+
+        private bool _follow = true;
+        private VisionViewer _picked;
+        private Vector2 _scroll;
+        private double _lastRepaint;
+        private GUIStyle _rowStyle;
+        private readonly HashSet<VisionTarget> _expanded = new();
+        private readonly Dictionary<VisionTarget, VisionExplanation> _explanations = new();
+
+        [MenuItem("Tools/Perception/Vision Debugger")]
+        private static void Open()
+        {
+            var window = GetWindow<VisionDebuggerWindow>("Vision Debugger");
+            window.minSize = new Vector2(420f, 240f);
+        }
+
+        private void OnEnable()
+        {
+            SceneView.duringSceneGui += OnSceneGui;
+            EditorApplication.update += OnUpdate;
+            Selection.selectionChanged += Repaint;
+        }
+
+        private void OnDisable()
+        {
+            SceneView.duringSceneGui -= OnSceneGui;
+            EditorApplication.update -= OnUpdate;
+            Selection.selectionChanged -= Repaint;
+        }
+
+        private void OnUpdate()
+        {
+            if (!Application.isPlaying || EditorApplication.timeSinceStartup - _lastRepaint < RepaintInterval)
+                return;
+            _lastRepaint = EditorApplication.timeSinceStartup;
+            Repaint();
+            if (_expanded.Count > 0)
+                SceneView.RepaintAll();
+        }
+
+        private VisionViewer CurrentViewer()
+        {
+            if (_follow && Selection.activeGameObject != null)
+            {
+                VisionViewer selected = Selection.activeGameObject.GetComponentInParent<VisionViewer>();
+                if (selected != null)
+                    return selected;
+            }
+
+            if (_picked != null)
+                return _picked;
+            return VisionViewer.All.Count > 0 ? VisionViewer.All[0] : null;
+        }
+
+        private void OnGUI()
+        {
+            _rowStyle ??= new GUIStyle(EditorStyles.miniButtonLeft) { alignment = TextAnchor.MiddleLeft, richText = true, fixedHeight = 20f };
+
+            if (!Application.isPlaying)
+            {
+                EditorGUILayout.HelpBox("Enter Play Mode: the debugger lists what the viewer you pick sees and why not.", MessageType.Info);
+                DrawGlobalToolbar(null);
+                _explanations.Clear();
+                return;
+            }
+
+            VisionWorld world = VisionWorld.Instance;
+            if (world == null)
+            {
+                EditorGUILayout.HelpBox("No VisionWorld is running.", MessageType.Info);
+                _explanations.Clear();
+                return;
+            }
+
+            VisionViewer viewer = CurrentViewer();
+            DrawGlobalToolbar(viewer);
+            if (viewer == null)
+            {
+                EditorGUILayout.HelpBox("No viewer: add a VisionViewer, or pick one.", MessageType.Info);
+                _explanations.Clear();
+                return;
+            }
+
+            IReadOnlyList<VisionTarget> targets = VisionTarget.All;
+            EditorGUILayout.LabelField($"{viewer.name}: {targets.Count} target(s), {viewer.Visible.Count} seen", EditorStyles.miniBoldLabel);
+            _explanations.Clear();
+            _scroll = EditorGUILayout.BeginScrollView(_scroll);
+            int rows = Mathf.Min(targets.Count, MaxRows);
+            for (int i = 0; i < rows; i++)
+            {
+                VisionTarget target = targets[i];
+                if (target == null)
+                    continue;
+
+                VisionExplanation x = world.Explain(viewer, target);
+                _explanations[target] = x;
+                DrawRow(x);
+                if (_expanded.Contains(target))
+                    DrawDetails(x);
+            }
+
+            if (targets.Count > rows)
+                EditorGUILayout.LabelField($"... and {targets.Count - rows} more", EditorStyles.miniLabel);
+            if (targets.Count == 0)
+                EditorGUILayout.LabelField("No VisionTarget in the scene.", EditorStyles.miniLabel);
+            EditorGUILayout.EndScrollView();
+        }
+
+        private void DrawGlobalToolbar(VisionViewer viewer)
+        {
+            EditorGUILayout.BeginHorizontal(EditorStyles.toolbar);
+            _follow = GUILayout.Toggle(_follow, new GUIContent("Follow selection", "Use the VisionViewer on the selected object"), EditorStyles.toolbarButton);
+
+            IReadOnlyList<VisionViewer> viewers = VisionViewer.All;
+            if (viewers.Count > 0)
+            {
+                var names = new string[viewers.Count];
+                int index = 0;
+                for (int i = 0; i < viewers.Count; i++)
+                {
+                    names[i] = viewers[i] != null ? viewers[i].name : "(destroyed)";
+                    if (viewers[i] == viewer)
+                        index = i;
+                }
+
+                int picked = EditorGUILayout.Popup(index, names, EditorStyles.toolbarPopup);
+                if (picked != index && viewers[picked] != null)
+                {
+                    _picked = viewers[picked];
+                    _follow = false;
+                }
+            }
+
+            GUILayout.FlexibleSpace();
+            if (viewer != null)
+            {
+                bool draw = GUILayout.Toggle(viewer.DrawDebug, new GUIContent("Lines: this viewer", "Draw this viewer's cones and rays while playing"), EditorStyles.toolbarButton);
+                if (draw != viewer.DrawDebug)
+                    viewer.DrawDebug = draw;
+            }
+
+            VisionDebugDraw.Enabled = GUILayout.Toggle(VisionDebugDraw.Enabled, new GUIContent("Lines: all", "Draw the debug lines of every viewer (global toggle)"),
+                EditorStyles.toolbarButton);
+            VisionDebugDraw.DrawInGameView = GUILayout.Toggle(VisionDebugDraw.DrawInGameView,
+                new GUIContent("Game view", "Also draw the lines in the Game view with GL (works in builds)"), EditorStyles.toolbarButton);
+            EditorGUILayout.EndHorizontal();
+        }
+
+        private void DrawRow(VisionExplanation x)
+        {
+            ClarityFactors f = x.Factors;
+            string factors = x.Verdict is VisionVerdict.Seen or VisionVerdict.Blocked or VisionVerdict.Pending
+                ? $"  parts {f.Parts:0.00} trans {f.Transmission:0.00} dist {f.Distance:0.00} cone {f.Cone:0.00} vis {f.Visibility:0.00}"
+                : "";
+            string text = $"<color={ColorOf(x.Verdict)}><b>{x.Verdict}</b></color>  {x.Target.name}  clarity {x.Clarity:0.00}{factors}";
+            bool open = _expanded.Contains(x.Target);
+            bool now = GUILayout.Toggle(open, text, _rowStyle);
+            if (now != open)
+            {
+                if (now)
+                    _expanded.Add(x.Target);
+                else
+                    _expanded.Remove(x.Target);
+                Selection.activeGameObject = x.Target.gameObject;
+            }
+        }
+
+        private static void DrawDetails(VisionExplanation x)
+        {
+            EditorGUI.indentLevel++;
+            foreach (VisionPointExplanation p in x.Points)
+            {
+                string cone = p.Cone != VisionCone.None ? $"{p.Cone}, " : "";
+                string line = $"[{p.Index}] w {p.Weight:0.0#}  <color={ColorOf(p.Verdict)}>{p.Verdict}</color>  {cone}{p.Distance:0.0} m, {p.Angle:0} deg, pitch {p.Pitch:0}";
+                if (p.Visible && p.Transmission < 0.999f)
+                    line += $"  through see-through x{p.Transmission:0.00}";
+                if (p.HopPoints != null && p.HopPoints.Length > 0)
+                    line += $"  {p.HopPoints.Length} hop(s)";
+                if (!string.IsNullOrEmpty(p.BlockerName))
+                    line += $"  blocked by {p.BlockerName}";
+                EditorGUILayout.LabelField(line, new GUIStyle(EditorStyles.miniLabel) { richText = true });
+            }
+
+            EditorGUI.indentLevel--;
+            EditorGUILayout.Space(2f);
+        }
+
+        private static string ColorOf(VisionVerdict verdict) => verdict switch
+        {
+            VisionVerdict.Seen => "#5fd068",
+            VisionVerdict.Pending or VisionVerdict.NotScanned => "#f0a030",
+            VisionVerdict.Blocked => "#ee6666",
+            _ => "#a0a0a0",
+        };
+
+        // ---- Scene view: point labels of the expanded targets ---------------------------------------------------------------------------
+
+        private void OnSceneGui(SceneView view)
+        {
+            if (!Application.isPlaying)
+                return;
+
+            foreach (KeyValuePair<VisionTarget, VisionExplanation> pair in _explanations)
+            {
+                if (pair.Key == null || !_expanded.Contains(pair.Key))
+                    continue;
+
+                foreach (VisionPointExplanation p in pair.Value.Points)
+                    Handles.Label(p.Position + Vector3.up * 0.05f, $"{p.Index}: w{p.Weight:0.#} {p.Verdict}");
+            }
+        }
+    }
+
+    /// <summary>The clarity of every seen target as a label in the Scene view, for the viewers whose debug lines are on.</summary>
+    [InitializeOnLoad]
+    internal static class VisionDebugLabels
+    {
+        static VisionDebugLabels() => SceneView.duringSceneGui += OnSceneGui;
+
+        private static void OnSceneGui(SceneView view)
+        {
+            if (!Application.isPlaying || !VisionDebugDraw.Active)
+                return;
+
+            IReadOnlyList<VisionViewer> viewers = VisionViewer.All;
+            for (int i = 0; i < viewers.Count; i++)
+            {
+                VisionViewer viewer = viewers[i];
+                if (viewer == null || (!VisionDebugDraw.Enabled && !viewer.DrawDebug))
+                    continue;
+
+                IReadOnlyList<VisibleTarget> visible = viewer.Visible;
+                for (int v = 0; v < visible.Count; v++)
+                {
+                    VisibleTarget seen = visible[v];
+                    if (seen.Target == null)
+                        continue;
+
+                    Handles.Label(seen.Position + Vector3.up * 2.1f,
+                        $"{seen.Target.name}  clarity {seen.Clarity:0.00}\n{seen.Cone}  parts {seen.Factors.Parts:0.00}  trans {seen.Factors.Transmission:0.00}");
+                }
+            }
+        }
+    }
+}

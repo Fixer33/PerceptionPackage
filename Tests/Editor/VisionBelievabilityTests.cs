@@ -1,0 +1,376 @@
+using System.Collections.Generic;
+using Fixer33.Perception.Editor;
+using Fixer33.Perception.Vision;
+using NUnit.Framework;
+using UnityEngine;
+
+namespace Fixer33.Perception.Tests
+{
+    /// <summary>
+    /// Vision reference scenarios (design 7.0), built with <see cref="VisionTestRoom"/>: a viewer at the origin looking along +Z (eye 1.6 m, the
+    /// default cones: main 60 degrees / 25 m, peripheral 100 degrees / 8 m, factor 0.4) and a humanoid target with 6 weighted points (total 7).
+    /// Each scenario checks the clarity and that <see cref="VisionWorld.Explain"/> gives the matching verdict.
+    /// </summary>
+    public class VisionBelievabilityTests
+    {
+        private VisionWorld _world;
+        private VisionTestRoom _room;
+        private VisionConeProfile _profile;
+        private readonly List<Object> _owned = new();
+
+        [SetUp]
+        public void SetUp()
+        {
+            _world = new GameObject("Vision World (test)").AddComponent<VisionWorld>();
+            _world.Mode = VisionWorld.ScanMode.Immediate;
+            _world.MakeCurrent();
+            _world.SetManualTime(0f);
+            _room = VisionTestRoom.Build(Vector3.zero);
+            _profile = _room.CreateProfile();
+            VisionDebugDraw.Enabled = false;
+            VisionDebugDraw.DrawInGameView = false;
+        }
+
+        [TearDown]
+        public void TearDown()
+        {
+            VisionDebugDraw.Enabled = false;
+            VisionDebugDraw.DrawInGameView = false;
+            _room.Dispose();
+            _world.ReleaseBuffers();
+            Object.DestroyImmediate(_world.gameObject);
+            foreach (Object owned in _owned)
+            {
+                if (owned != null)
+                    Object.DestroyImmediate(owned);
+            }
+
+            _owned.Clear();
+        }
+
+        private VisionViewer Viewer() => _room.AddViewer(Vector3.zero, 0f, _profile);
+
+        /// <summary>Registers the room's viewers and targets, scans once and returns the viewer's view of the target (a copy; Visible false when not seen).</summary>
+        private VisibleTarget Scan(VisionViewer viewer, VisionTarget target)
+        {
+            _room.Register();
+            _world.Tick();
+            viewer.TryGetVisible(target, out VisibleTarget seen);
+            return seen;
+        }
+
+        private VisionExplanation Explain(VisionViewer viewer, VisionTarget target) => _world.Explain(viewer, target);
+
+        /// <summary>Clarity of the same target standing at <paramref name="position"/> in a bare room (the reference to compare against).</summary>
+        private float BareClarity(Vector3 position)
+        {
+            using var bare = new BareRoom(_profile, position);
+            return bare.Clarity(_world);
+        }
+
+        private sealed class BareRoom : System.IDisposable
+        {
+            private readonly VisionTestRoom _room;
+            private readonly VisionViewer _viewer;
+            private readonly VisionTarget _target;
+
+            public BareRoom(VisionConeProfile profile, Vector3 position)
+            {
+                _room = VisionTestRoom.Build(new Vector3(500f, 0f, 0f));
+                _viewer = _room.AddViewer(Vector3.zero, 0f, profile);
+                _target = _room.AddHumanoid(position);
+            }
+
+            public float Clarity(VisionWorld world)
+            {
+                _room.Register();
+                world.Tick();
+                return _viewer.TryGetVisible(_target, out VisibleTarget seen) ? seen.Clarity : 0f;
+            }
+
+            public void Dispose() => _room.Dispose();
+        }
+
+        // ---- the scenarios ---------------------------------------------------------------------------------------------------------------
+
+        [Test]
+        public void InFront3m_IsSeenClearly()
+        {
+            VisionViewer viewer = Viewer();
+            VisionTarget target = _room.AddHumanoid(new Vector3(0f, 0f, 3f));
+
+            VisibleTarget seen = Scan(viewer, target);
+
+            Assert.That(seen.Visible, Is.True);
+            Assert.That(seen.Clarity, Is.GreaterThan(0.8f));
+            Assert.That(seen.Cone, Is.EqualTo(VisionCone.Main));
+            Assert.That(seen.Factors.Parts, Is.EqualTo(1f).Within(1e-4f));
+            Assert.That(seen.Factors.Transmission, Is.EqualTo(1f).Within(1e-4f));
+            VisionExplanation x = Explain(viewer, target);
+            Assert.That(x.Verdict, Is.EqualTo(VisionVerdict.Seen));
+            Assert.That(x.Clarity, Is.EqualTo(seen.Clarity).Within(1e-5f));
+            Assert.That(x.Points.Length, Is.EqualTo(6));
+            Assert.That(x.Points, Has.All.Matches<VisionPointExplanation>(p => p.Verdict == VisionVerdict.Seen && p.Visible && p.HasRay));
+        }
+
+        [Test]
+        public void HalfBehindACrate_IsClearlyLower()
+        {
+            VisionViewer viewer = Viewer();
+            _room.AddCrate(2f, 1.2f);
+            VisionTarget target = _room.AddHumanoid(new Vector3(0f, 0f, 3f));
+            float front = BareClarity(new Vector3(0f, 0f, 3f));
+
+            VisibleTarget seen = Scan(viewer, target);
+
+            Assert.That(seen.Visible, Is.True);
+            Assert.That(seen.Clarity, Is.InRange(0.3f, 0.6f));
+            Assert.That(seen.Clarity, Is.LessThan(front * 0.75f));
+            Assert.That(seen.Factors.Parts, Is.EqualTo(4f / 7f).Within(1e-3f), "head and chest show over the crate");
+            VisionExplanation x = Explain(viewer, target);
+            Assert.That(x.Verdict, Is.EqualTo(VisionVerdict.Seen));
+            Assert.That(x.Points[0].Verdict, Is.EqualTo(VisionVerdict.Seen));
+            Assert.That(x.Points[2].Verdict, Is.EqualTo(VisionVerdict.Blocked));
+            Assert.That(x.Points[2].BlockerName, Is.EqualTo("Crate"));
+            Assert.That(x.Points[2].RayEnd.z, Is.InRange(1.7f, 2.0f), "the ray ends on the crate (its top, just past the near face)");
+        }
+
+        [Test]
+        public void OnlyTheHeadOverACrate_IsLow()
+        {
+            VisionViewer viewer = Viewer();
+            _room.AddCrate(2f, 1.5f);
+            VisionTarget target = _room.AddHumanoid(new Vector3(0f, 0f, 3f));
+
+            VisibleTarget seen = Scan(viewer, target);
+
+            Assert.That(seen.Visible, Is.True);
+            Assert.That(seen.Clarity, Is.InRange(0.05f, 0.3f));
+            Assert.That(seen.Factors.Parts, Is.EqualTo(2f / 7f).Within(1e-3f));
+            Assert.That(seen.VisibleMask, Is.EqualTo(1u), "only the head");
+            Assert.That(Explain(viewer, target).Verdict, Is.EqualTo(VisionVerdict.Seen));
+        }
+
+        [Test]
+        public void InThePeriphery_IsAboutFortyPercentOfMain()
+        {
+            VisionViewer viewer = Viewer();
+            float angle = 80f * Mathf.Deg2Rad;
+            // 2 m away: inside the full-clarity distance of both cones, so only the cone factor differs (farther out the peripheral
+            // cone's short radius also makes the distance factor fall faster: 0.37 at 3 m).
+            var position = new Vector3(Mathf.Sin(angle) * 2f, 0f, Mathf.Cos(angle) * 2f);
+            VisionTarget target = _room.AddHumanoid(position);
+            float main = BareClarity(new Vector3(0f, 0f, 2f));
+
+            VisibleTarget seen = Scan(viewer, target);
+
+            Assert.That(seen.Visible, Is.True);
+            Assert.That(seen.Cone, Is.EqualTo(VisionCone.Peripheral));
+            Assert.That(seen.Factors.Cone, Is.EqualTo(0.4f).Within(1e-4f));
+            Assert.That(seen.Clarity / main, Is.InRange(0.38f, 0.42f));
+            VisionExplanation x = Explain(viewer, target);
+            Assert.That(x.Verdict, Is.EqualTo(VisionVerdict.Seen));
+            Assert.That(x.Points[0].Cone, Is.EqualTo(VisionCone.Peripheral));
+        }
+
+        [Test]
+        public void BehindGlass_IsAboutHalf()
+        {
+            VisionViewer viewer = Viewer();
+            _room.AddGlass(1.5f);
+            VisionTarget target = _room.AddHumanoid(new Vector3(0f, 0f, 3f));
+            float clear = BareClarity(new Vector3(0f, 0f, 3f));
+
+            VisibleTarget seen = Scan(viewer, target);
+
+            Assert.That(seen.Visible, Is.True);
+            Assert.That(seen.Clarity / clear, Is.InRange(0.45f, 0.55f));
+            Assert.That(seen.Factors.Parts, Is.EqualTo(1f).Within(1e-4f));
+            Assert.That(seen.Factors.Transmission, Is.EqualTo(VisionTestRoom.GlassTransmission).Within(1e-4f));
+            VisionExplanation x = Explain(viewer, target);
+            Assert.That(x.Verdict, Is.EqualTo(VisionVerdict.Seen));
+            Assert.That(x.Points[0].Transmission, Is.EqualTo(0.5f).Within(1e-4f));
+            Assert.That(x.Points[0].HopPoints.Length, Is.EqualTo(1), "the ray went on past the pane");
+            Assert.That(x.Points[0].HopPoints[0].z, Is.EqualTo(1.5f).Within(0.1f));
+        }
+
+        [Test]
+        public void BehindAWall_IsNotSeen()
+        {
+            VisionViewer viewer = Viewer();
+            VisionTarget target = _room.AddHumanoid(new Vector3(4f, 0f, VisionTestRoom.WallZ + 3f));
+
+            VisibleTarget seen = Scan(viewer, target);
+
+            Assert.That(seen.Visible, Is.False);
+            Assert.That(viewer.Visible, Is.Empty);
+            VisionExplanation x = Explain(viewer, target);
+            Assert.That(x.Verdict, Is.EqualTo(VisionVerdict.Blocked));
+            Assert.That(x.Clarity, Is.EqualTo(0f));
+            Assert.That(x.Points, Has.All.Matches<VisionPointExplanation>(p => p.Verdict == VisionVerdict.Blocked && p.BlockerName.StartsWith("Wall")));
+        }
+
+        [Test]
+        public void ThroughTheDoorway_IsSeen()
+        {
+            VisionViewer viewer = Viewer();
+            VisionTarget target = _room.AddHumanoid(new Vector3(0f, 0f, VisionTestRoom.WallZ + 3f));
+
+            VisibleTarget seen = Scan(viewer, target);
+
+            Assert.That(seen.Visible, Is.True, "the doorway is open");
+            Assert.That(Explain(viewer, target).Verdict, Is.EqualTo(VisionVerdict.Seen));
+        }
+
+        [Test]
+        public void OutOfRange_IsNotSeen()
+        {
+            VisionViewer viewer = Viewer();
+            VisionTarget target = _room.AddHumanoid(new Vector3(0f, 0f, 40f));
+
+            VisibleTarget seen = Scan(viewer, target);
+
+            Assert.That(seen.Visible, Is.False);
+            VisionExplanation x = Explain(viewer, target);
+            Assert.That(x.Verdict, Is.EqualTo(VisionVerdict.OutOfRange));
+            Assert.That(x.Points, Has.All.Matches<VisionPointExplanation>(p => p.Verdict == VisionVerdict.OutOfRange && !p.HasRay));
+        }
+
+        [Test]
+        public void BehindTheViewer_IsOutOfCone()
+        {
+            VisionViewer viewer = Viewer();
+            VisionTarget target = _room.AddHumanoid(new Vector3(0f, 0f, -3f));
+
+            VisibleTarget seen = Scan(viewer, target);
+
+            Assert.That(seen.Visible, Is.False);
+            Assert.That(Explain(viewer, target).Verdict, Is.EqualTo(VisionVerdict.OutOfCone));
+        }
+
+        // ---- the other verdicts ----------------------------------------------------------------------------------------------------------
+
+        [Test]
+        public void HighAboveTheViewer_IsAboveOrBelowTheCone()
+        {
+            VisionViewer viewer = Viewer();
+            VisionTarget target = _room.AddHumanoid(new Vector3(0f, 12f, 4f)); // 10 m above the eye at 4 m ahead: way over the 50 degree limit
+
+            Scan(viewer, target);
+
+            Assert.That(Explain(viewer, target).Verdict, Is.EqualTo(VisionVerdict.AboveOrBelowCone));
+        }
+
+        [Test]
+        public void IgnoredFaction_Self_Invisible_AndNotScanned()
+        {
+            VisionViewer viewer = Viewer();
+            VisionTarget target = _room.AddHumanoid(new Vector3(0f, 0f, 3f));
+            Faction faction = ScriptableObject.CreateInstance<Faction>();
+            _owned.Add(faction);
+            target.Faction = faction;
+
+            Assert.That(Explain(viewer, target).Verdict, Is.EqualTo(VisionVerdict.NotScanned), "in a cone, before any scan");
+
+            Scan(viewer, target);
+            Assert.That(Explain(viewer, target).Verdict, Is.EqualTo(VisionVerdict.Seen));
+
+            viewer.IgnoreFaction(faction);
+            Assert.That(Explain(viewer, target).Verdict, Is.EqualTo(VisionVerdict.IgnoredFaction));
+            viewer.StopIgnoringFaction(faction);
+
+            viewer.Self = target;
+            Assert.That(Explain(viewer, target).Verdict, Is.EqualTo(VisionVerdict.Self));
+            viewer.Self = null;
+
+            target.Visibility = 0f;
+            Assert.That(Explain(viewer, target).Verdict, Is.EqualTo(VisionVerdict.Invisible));
+        }
+
+        [Test]
+        public void Summary_NamesTheVerdictFactorsAndPoints()
+        {
+            VisionViewer viewer = Viewer();
+            _room.AddGlass(1.5f);
+            VisionTarget target = _room.AddHumanoid(new Vector3(0f, 0f, 3f));
+            Scan(viewer, target);
+
+            string summary = Explain(viewer, target).Summary();
+
+            Assert.That(summary, Does.Contain("Seen"));
+            Assert.That(summary, Does.Contain("transmission 0.50"));
+            Assert.That(summary, Does.Contain("[5]"));
+            Assert.That(summary, Does.Contain("hop"));
+        }
+
+        // ---- debug lines -----------------------------------------------------------------------------------------------------------------
+
+        [Test]
+        public void DebugLines_AreDrawnOnlyWhenOn_AndColouredByResult()
+        {
+            VisionViewer viewer = Viewer();
+            _room.AddCrate(2f, 1.2f);
+            _room.AddHumanoid(new Vector3(0f, 0f, 3f));
+            _room.Register();
+            _world.Tick();
+
+            Assert.That(VisionDebugDraw.Active, Is.False);
+            VisionDebugDraw.Frame(_world);
+            Assert.That(VisionDebugDraw.LineCount, Is.EqualTo(0), "off: nothing is recorded");
+
+            viewer.DrawDebug = true;
+            Assert.That(VisionDebugDraw.Active, Is.True);
+            VisionDebugDraw.Frame(_world);
+            Assert.That(VisionDebugDraw.CountLines(VisionDebugDraw.SeenColor), Is.EqualTo(2), "head and chest");
+            Assert.That(VisionDebugDraw.CountLines(VisionDebugDraw.BlockedColor), Is.EqualTo(4), "pelvis, both hands, feet");
+            Assert.That(VisionDebugDraw.CountLines(VisionDebugDraw.MainConeColor), Is.GreaterThan(30));
+            Assert.That(VisionDebugDraw.CountLines(VisionDebugDraw.PeripheralConeColor), Is.GreaterThan(30));
+
+            viewer.DrawDebug = false;
+            Assert.That(VisionDebugDraw.Active, Is.False);
+            VisionDebugDraw.Frame(_world);
+            Assert.That(VisionDebugDraw.LineCount, Is.EqualTo(0));
+
+            VisionDebugDraw.Enabled = true;
+            VisionDebugDraw.Frame(_world);
+            Assert.That(VisionDebugDraw.LineCount, Is.GreaterThan(0), "the global toggle draws every viewer");
+        }
+
+        [Test]
+        public void DebugLines_ThroughGlassAreYellow()
+        {
+            VisionViewer viewer = Viewer();
+            _room.AddGlass(1.5f);
+            _room.AddHumanoid(new Vector3(0f, 0f, 3f));
+            _room.Register();
+            _world.Tick();
+
+            viewer.DrawDebug = true;
+            VisionDebugDraw.Frame(_world);
+
+            Assert.That(VisionDebugDraw.CountLines(VisionDebugDraw.SeenColor), Is.EqualTo(0));
+            Assert.That(VisionDebugDraw.CountLines(VisionDebugDraw.ThroughColor), Is.GreaterThanOrEqualTo(12), "two segments for each of the 6 points");
+            viewer.DrawDebug = false;
+            VisionDebugDraw.Frame(_world);
+        }
+
+        [Test]
+        public void DebugViewerCount_FollowsEnableAndDisable()
+        {
+            VisionViewer viewer = Viewer();
+            viewer.Register();
+            int before = VisionViewer.DebugViewerCount;
+
+            viewer.DrawDebug = true;
+            Assert.That(VisionViewer.DebugViewerCount, Is.EqualTo(before + 1));
+            viewer.DrawDebug = true;
+            Assert.That(VisionViewer.DebugViewerCount, Is.EqualTo(before + 1), "setting it twice counts once");
+            viewer.Unregister();
+            Assert.That(VisionViewer.DebugViewerCount, Is.EqualTo(before));
+            viewer.Register();
+            Assert.That(VisionViewer.DebugViewerCount, Is.EqualTo(before + 1));
+            viewer.DrawDebug = false;
+            Assert.That(VisionViewer.DebugViewerCount, Is.EqualTo(before));
+        }
+    }
+}

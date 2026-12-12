@@ -13,7 +13,7 @@ namespace Fixer33.Perception
         [Tooltip("0 = air (no loss), 1 = soundproof (blocks sound completely). Concrete is about 0.9, a wooden door about 0.6.")]
         [SerializeField, Range(0f, 1f)] private float _soundSuppression = 0.9f;
 
-        [Tooltip("Vision only (not used yet): when on, sight passes this blocker with the given share of its range left.")]
+        [Tooltip("Vision only: when on, sight passes this blocker (glass, foliage) with the transmission below: the clarity of what is seen through it is multiplied by it.")]
         [SerializeField] private bool _seeThrough;
 
         [SerializeField, Range(0f, 1f)] private float _sightTransmission = 0.5f;
@@ -40,6 +40,13 @@ namespace Fixer33.Perception
 
         public bool SeeThrough => _seeThrough;
         public float SightTransmission => _sightTransmission;
+
+        /// <summary>Makes this a see-through blocker for vision (<paramref name="transmission"/> 0..1: the share of clarity that gets through) or a solid one.</summary>
+        public void SetSight(bool seeThrough, float transmission = 0.5f)
+        {
+            _seeThrough = seeThrough;
+            _sightTransmission = Mathf.Clamp01(transmission);
+        }
 
         public static PerceptionMaterialData Create(float soundSuppression, string name = null)
         {

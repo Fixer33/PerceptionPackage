@@ -1,0 +1,135 @@
+using System.Collections.Generic;
+using System.IO;
+using Fixer33.Perception.Vision;
+using UnityEditor;
+using UnityEditor.SceneManagement;
+using UnityEngine;
+
+namespace Fixer33.Perception.Editor
+{
+    /// <summary>Tools > Perception > Create Vision Test Scene: one cell per reference scenario (design 7.0), debug lines on, for manual play testing.</summary>
+    internal static class VisionTestScene
+    {
+        private const string SceneFolder = "Assets/Scenes/Perception";
+        private const float CellSpacing = 30f;
+
+        [MenuItem("Tools/Perception/Create Vision Test Scene")]
+        private static void Create()
+        {
+            if (!EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo())
+                return;
+
+            Directory.CreateDirectory(SceneFolder);
+            var scene = EditorSceneManager.NewScene(NewSceneSetup.DefaultGameObjects, NewSceneMode.Single);
+
+            var visuals = new Dictionary<string, Material>
+            {
+                ["floor"] = SaveMaterial("Floor", new Color(0.35f, 0.37f, 0.4f), false),
+                ["wall"] = SaveMaterial("Wall", new Color(0.7f, 0.68f, 0.62f), false),
+                ["crate"] = SaveMaterial("Crate", new Color(0.55f, 0.38f, 0.2f), false),
+                ["glass"] = SaveMaterial("Glass", new Color(0.5f, 0.8f, 1f, 0.3f), true),
+                ["body"] = SaveMaterial("Body", new Color(0.85f, 0.3f, 0.25f), false),
+            };
+            VisionConeProfile profile = SaveAsset(VisionConeProfile.Create(), "Vision Cone Profile");
+            PerceptionMaterialData concrete = SaveAsset(PerceptionMaterialData.Create(0.9f, "Concrete"), "Concrete");
+            PerceptionMaterialData glass = PerceptionMaterialData.Create(0.5f, "Glass");
+            glass.SetSight(true, VisionTestRoom.GlassTransmission);
+            glass = SaveAsset(glass, "Vision Glass");
+
+            var worldGo = new GameObject("Vision World");
+            worldGo.AddComponent<VisionWorld>();
+
+            string[] names =
+            {
+                "In front 3 m", "Half behind a crate", "Only the head over a crate", "In the periphery",
+                "Behind glass", "Behind a wall", "Out of range", "Behind the viewer",
+            };
+            for (int i = 0; i < names.Length; i++)
+            {
+                VisionTestRoom room = VisionTestRoom.Build(new Vector3(i * CellSpacing, 0f, 0f), null, visuals, concrete, glass);
+                room.Root.name = $"Cell {i + 1}: {names[i]}";
+                BuildCell(room, i, profile);
+            }
+
+            Camera.main.transform.SetPositionAndRotation(new Vector3(0f, 5f, -9f), Quaternion.Euler(20f, 0f, 0f));
+            EditorSceneManager.SaveScene(scene, $"{SceneFolder}/Vision Test.unity");
+            Selection.activeGameObject = worldGo;
+            Debug.Log("[Perception] Vision test scene: one viewer per cell (debug lines on). Open Tools > Perception > Vision Debugger, press Play, " +
+                      "select a viewer. Move a target or crate in the Scene view while playing.");
+        }
+
+        private static void BuildCell(VisionTestRoom room, int cell, VisionConeProfile profile)
+        {
+            VisionViewer viewer = room.AddViewer(Vector3.zero, 0f, profile);
+            viewer.DrawDebug = true;
+            switch (cell)
+            {
+                case 0:
+                    room.AddHumanoid(new Vector3(0f, 0f, 3f));
+                    break;
+                case 1:
+                    room.AddCrate(2f, 1.2f);
+                    room.AddHumanoid(new Vector3(0f, 0f, 3f));
+                    break;
+                case 2:
+                    room.AddCrate(2f, 1.5f);
+                    room.AddHumanoid(new Vector3(0f, 0f, 3f));
+                    break;
+                case 3:
+                    float angle = 80f * Mathf.Deg2Rad;
+                    room.AddHumanoid(new Vector3(Mathf.Sin(angle) * 2f, 0f, Mathf.Cos(angle) * 2f));
+                    break;
+                case 4:
+                    room.AddGlass(1.5f);
+                    room.AddHumanoid(new Vector3(0f, 0f, 3f));
+                    break;
+                case 5:
+                    room.AddHumanoid(new Vector3(4f, 0f, VisionTestRoom.WallZ + 3f));
+                    break;
+                case 6:
+                    room.AddHumanoid(new Vector3(0f, 0f, 40f));
+                    break;
+                default:
+                    room.AddHumanoid(new Vector3(0f, 0f, -3f));
+                    break;
+            }
+        }
+
+        private static Material SaveMaterial(string name, Color color, bool transparent)
+        {
+            string path = $"{SceneFolder}/Vision {name}.mat";
+            var existing = AssetDatabase.LoadAssetAtPath<Material>(path);
+            if (existing != null)
+                return existing;
+
+            Shader shader = Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Standard");
+            var material = new Material(shader) { name = $"Vision {name}", color = color };
+            if (material.HasProperty("_BaseColor"))
+                material.SetColor("_BaseColor", color);
+            if (transparent && material.HasProperty("_Surface"))
+            {
+                material.SetFloat("_Surface", 1f);
+                material.SetFloat("_Blend", 0f);
+                material.SetOverrideTag("RenderType", "Transparent");
+                material.renderQueue = 3000;
+                material.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.SrcAlpha);
+                material.SetInt("_DstBlend", (int)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+                material.SetInt("_ZWrite", 0);
+                material.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+            }
+
+            AssetDatabase.CreateAsset(material, path);
+            return material;
+        }
+
+        private static T SaveAsset<T>(T asset, string name) where T : Object
+        {
+            string path = $"{SceneFolder}/{name}.asset";
+            var existing = AssetDatabase.LoadAssetAtPath<T>(path);
+            if (existing != null)
+                return existing;
+            AssetDatabase.CreateAsset(asset, path);
+            return asset;
+        }
+    }
+}
