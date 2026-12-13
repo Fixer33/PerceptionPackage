@@ -49,6 +49,7 @@ namespace Fixer33.Perception.Vision
         public Stimulus ToStimulus() => new()
         {
             Sense = StimulusSense.Vision,
+            Kind = Kind == VisionTargetKind.Object ? StimulusKind.ObjectNoticed : StimulusKind.Seen,
             Source = Target,
             Faction = Target != null ? Target.Faction : null,
             Position = Position,

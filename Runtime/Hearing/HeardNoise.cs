@@ -66,6 +66,7 @@ namespace Fixer33.Perception.Hearing
         public Stimulus ToStimulus() => new()
         {
             Sense = StimulusSense.Hearing,
+            Kind = StimulusKind.Heard,
             Source = Emitter,
             Instigator = Instigator,
             Faction = Faction,

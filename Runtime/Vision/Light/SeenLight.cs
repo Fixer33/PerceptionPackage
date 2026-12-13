@@ -61,6 +61,7 @@ namespace Fixer33.Perception.Vision
         public Stimulus ToStimulus() => new()
         {
             Sense = StimulusSense.Vision,
+            Kind = IsBeam ? StimulusKind.LitByBeam : StimulusKind.LightSeen,
             Source = Light,
             Instigator = Instigator,
             Faction = Light != null && Light.Carrier != null ? Light.Carrier.Faction : null,
