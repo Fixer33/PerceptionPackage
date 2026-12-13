@@ -111,6 +111,7 @@ namespace Fixer33.Perception.Vision
 
                 _dirtyViewers.Clear();
                 StartLightPlans();
+                FlushSightViewers();
                 if (_dirtyViewers.Count == 0)
                     break;
             }
@@ -197,18 +198,21 @@ namespace Fixer33.Perception.Vision
         private void DrainHopsInline()
         {
             RaycastCommand template = new RaycastCommand(Vector3.zero, Vector3.forward, new QueryParameters(~0, false, QueryTriggerInteraction.Ignore, false), 1f);
-            for (int round = 0; round < 4096 && (_pendingHops.Count > 0 || _pendingLight.Count > 0); round++)
+            for (int round = 0; round < 4096 && (_pendingHops.Count > 0 || _pendingLight.Count > 0 || _pendingSight.Count > 0); round++)
             {
                 PruneStaleLight();
+                PruneStaleSight();
                 int hopCount = math.min(_pendingHops.Count, _maxRaysPerFrame);
                 int lightCount = math.min(_pendingLight.Count, _maxRaysPerFrame - hopCount);
-                int count = hopCount + lightCount;
+                int sightCount = math.min(_pendingSight.Count, _maxRaysPerFrame - hopCount - lightCount);
+                int count = hopCount + lightCount + sightCount;
                 if (count == 0)
                     break;
 
                 EnsureRayCapacity(count, 0);
                 FillHopCommands(hopCount, in template);
                 FillLightCommands(hopCount, lightCount, in template);
+                FillSightCommands(hopCount + lightCount, sightCount, in template);
                 _batchHopRays = count;
                 _newRayCapacity = 0;
                 ScheduleRays(count, default).Complete();
@@ -276,7 +280,9 @@ namespace Fixer33.Perception.Vision
             for (int i = 0; i < hops; i++)
                 ResolveHop(_flightHops[i], _rayHits[i]);
             _flightHops.Clear();
+            int lightRays = _flightLight.Count;
             CommitLightRays(hops);
+            CommitSightRays(hops + lightRays);
         }
 
         private void ReadCandidateRays(int count)

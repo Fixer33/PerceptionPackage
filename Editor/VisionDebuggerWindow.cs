@@ -120,8 +120,45 @@ namespace Fixer33.Perception.Editor
                 EditorGUILayout.LabelField($"... and {targets.Count - rows} more", EditorStyles.miniLabel);
             if (targets.Count == 0)
                 EditorGUILayout.LabelField("No VisionTarget in the scene.", EditorStyles.miniLabel);
+            DrawLights(world, viewer);
             EditorGUILayout.EndScrollView();
         }
+
+        /// <summary>The lights the viewer sees (lamps in view, beams on its eye) and why it does not see the others (<see cref="VisionWorld.ExplainLight"/>).</summary>
+        private void DrawLights(VisionWorld world, VisionViewer viewer)
+        {
+            IReadOnlyList<PerceptionLight> lights = PerceptionLight.All;
+            EditorGUILayout.Space(4f);
+            EditorGUILayout.LabelField($"Lights: {viewer.SeenLights.Count} seen{(viewer.IsLitByBeam ? ", lit by a beam" : "")}  (darkness {world.SeenLightDarkness:0.00})",
+                EditorStyles.miniBoldLabel);
+            var small = new GUIStyle(EditorStyles.miniLabel) { richText = true };
+            int shown = 0;
+            for (int i = 0; i < lights.Count && shown < MaxRows; i++)
+            {
+                PerceptionLight light = lights[i];
+                if (light == null || light.Type == PerceptionLightType.Directional)
+                    continue;
+
+                shown++;
+                SeenLightExplanation x = world.ExplainLight(viewer, light);
+                string flags = (x.InView ? "  in view" : "") + (x.LitByBeam ? "  lit by the beam" : "");
+                string carrier = light.Carrier != null ? $"  carried by {light.Carrier.name}" : "";
+                EditorGUILayout.LabelField($"<color={ColorOf(x.Verdict)}><b>{x.Verdict}</b></color>  {light.name}  strength {x.Strength:0.00}{flags}  " +
+                                           $"{x.Distance:0.0} m, {x.Cone}{(x.Beam ? $", beam {x.IntensityAtViewer:0.00}" : "")}{(!x.RayVisible && !string.IsNullOrEmpty(x.BlockerName) ? $", blocked by {x.BlockerName}" : "")}{carrier}",
+                    small);
+            }
+
+            if (shown == 0)
+                EditorGUILayout.LabelField("No PerceptionLight (point or spot) in the scene.", EditorStyles.miniLabel);
+        }
+
+        private static string ColorOf(SeenLightVerdict verdict) => verdict switch
+        {
+            SeenLightVerdict.Seen => "#5fd068",
+            SeenLightVerdict.Pending or SeenLightVerdict.NotScanned => "#f0a030",
+            SeenLightVerdict.Blocked or SeenLightVerdict.TooDim => "#ee6666",
+            _ => "#a0a0a0",
+        };
 
         private void DrawGlobalToolbar(VisionViewer viewer)
         {
@@ -291,6 +328,14 @@ namespace Fixer33.Perception.Editor
                         : "";
                     Handles.Label(seen.Position + Vector3.up * 2.1f,
                         $"{seen.Target.name}  clarity {seen.Clarity:0.00}\n{objectLine}{seen.Cone}  parts {seen.Factors.Parts:0.00}  trans {seen.Factors.Transmission:0.00}  light {seen.Factors.Light:0.00}  stealth {seen.Factors.StealthZone:0.00}");
+                }
+
+                IReadOnlyList<SeenLight> seenLights = viewer.SeenLights;
+                for (int l = 0; l < seenLights.Count; l++)
+                {
+                    SeenLight light = seenLights[l];
+                    if (light.Light != null)
+                        Handles.Label(light.Position + Vector3.up * 0.3f, $"{light.Light.name}  strength {light.Strength:0.00}{(light.InView ? "  seen" : "")}{(light.IsBeam ? "  beam" : "")}");
                 }
             }
         }

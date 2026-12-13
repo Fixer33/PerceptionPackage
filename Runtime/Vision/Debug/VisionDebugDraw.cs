@@ -20,6 +20,9 @@ namespace Fixer33.Perception.Vision
         public static readonly Color NotTestedColor = new(0.6f, 0.6f, 0.6f, 0.5f);
         public static readonly Color LightLitColor = new(1f, 0.55f, 0.1f, 1f);
         public static readonly Color LightShadowedColor = new(0.3f, 0.3f, 0.33f, 1f);
+
+        /// <summary>The ray from a viewer's eye to a light it sees or is lit by (design 8, seeing light): cyan, ending at the blocker when the way is blocked.</summary>
+        public static readonly Color SeenLightColor = new(0.1f, 0.9f, 1f, 1f);
         public static readonly Color MainConeColor = new(1f, 0.85f, 0.2f, 0.9f);
         public static readonly Color PeripheralConeColor = new(1f, 0.5f, 0.1f, 0.7f);
 
@@ -39,6 +42,7 @@ namespace Fixer33.Perception.Vision
         private static readonly List<Line> Lines = new();
         private static readonly List<VisionTargetLos> LosScratch = new();
         private static readonly List<Vector3> PathScratch = new();
+        private static readonly List<PerceptionLight> SightScratch = new();
         private static bool _enabled;
         private static bool _lightRays;
         private static int _frameStamp;
@@ -185,6 +189,26 @@ namespace Fixer33.Perception.Vision
                         if (s > 0)
                             DrawCross(PathScratch[s], HopMarker, ThroughColor);
                     }
+                }
+            }
+
+            DrawSeenLights(world, viewer, eye, mask);
+        }
+
+        /// <summary>The ray from the eye to every light the viewer has scanned (a lamp in a cone, a beam on the eye): cyan, to the blocker's hit point when blocked.</summary>
+        private static void DrawSeenLights(VisionWorld world, VisionViewer viewer, Vector3 eye, int mask)
+        {
+            viewer.CopySightLights(SightScratch);
+            for (int i = 0; i < SightScratch.Count; i++)
+            {
+                PerceptionLight light = SightScratch[i];
+                PathScratch.Clear();
+                world.TracePoint(eye, VisionWorld.SeenLightRayEnd(eye, light.Position), mask, light.Carrier, viewer.Self, PathScratch, out _, out _, out _);
+                for (int s = 0; s < PathScratch.Count - 1; s++)
+                {
+                    Add(PathScratch[s], PathScratch[s + 1], SeenLightColor);
+                    if (s > 0)
+                        DrawCross(PathScratch[s], HopMarker, SeenLightColor);
                 }
             }
         }
@@ -386,6 +410,7 @@ namespace Fixer33.Perception.Vision
             Lines.Clear();
             LosScratch.Clear();
             PathScratch.Clear();
+            SightScratch.Clear();
             _materialFailed = false;
         }
     }

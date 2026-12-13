@@ -328,6 +328,89 @@ namespace Fixer33.Perception.Tests
             Assert.That(c.State, Is.EqualTo(LightContributionState.Shadowed));
         }
 
+        // ---- seeing light (design 8): flashlights ------------------------------------------------------------------------------------------
+
+        [Test]
+        public void Scenario_FlashlightPointedAtTheAiAtNight_LitsItsEye_AndTheLampIsSeen()
+        {
+            _world.AmbientLevel = 0.05f;
+            VisionViewer viewer = Viewer();
+            PerceptionLight torch = _room.AddFlashlight(new Vector3(0f, 0f, 6f), 180f);
+            int beams = 0;
+            int seenLamps = 0;
+            SeenLight lastBeam = default;
+            viewer.LitByBeam += lit =>
+            {
+                beams++;
+                lastBeam = lit;
+            };
+            viewer.LightSeen += _ => seenLamps++;
+            _room.Register();
+
+            _world.Tick();
+            _world.Tick();
+
+            Assert.That(beams, Is.EqualTo(1), "a flashlight in the face, once");
+            Assert.That(seenLamps, Is.EqualTo(1));
+            Assert.That(lastBeam.Light, Is.SameAs(torch));
+            Assert.That(lastBeam.Instigator, Is.SameAs(torch.Carrier), "who holds it");
+            Assert.That(lastBeam.Strength, Is.GreaterThan(0.8f), "striking at night");
+            SeenLightExplanation x = _world.ExplainLight(viewer, torch);
+            Assert.That(x.Verdict, Is.EqualTo(SeenLightVerdict.Seen), x.Summary());
+            Assert.That(x.InView && x.LitByBeam, Is.True);
+
+            _world.AmbientLevel = 1f; // the same flashlight at noon: nothing
+            _world.Tick();
+            Assert.That(viewer.SeenLights.Count, Is.EqualTo(0));
+            Assert.That(_world.ExplainLight(viewer, torch).Verdict, Is.EqualTo(SeenLightVerdict.TooDim));
+        }
+
+        [Test]
+        public void Scenario_TheSameFlashlightBehindTheWall_LightsNobody()
+        {
+            _world.AmbientLevel = 0.05f;
+            VisionViewer viewer = Viewer();
+            PerceptionLight torch = _room.AddFlashlight(new Vector3(2f, 0f, 10f), 180f);
+            int events = 0;
+            viewer.LitByBeam += _ => events++;
+            viewer.LightSeen += _ => events++;
+            _room.Register();
+
+            _world.Tick();
+            _world.Tick();
+
+            Assert.That(events, Is.EqualTo(0));
+            Assert.That(viewer.SeenLights.Count, Is.EqualTo(0));
+            SeenLightExplanation x = _world.ExplainLight(viewer, torch);
+            Assert.That(x.Verdict, Is.EqualTo(SeenLightVerdict.Blocked), x.Summary());
+            Assert.That(x.BlockerName, Does.Contain("Wall"));
+        }
+
+        [Test]
+        public void Scenario_LampSwitchedOffInTheGame_IsLost_WhateverTheUnityLightSays()
+        {
+            _world.AmbientLevel = 0.05f;
+            VisionViewer viewer = Viewer();
+            PerceptionLight lamp = _room.AddLamp(new Vector3(0f, VisionTestRoom.EyeHeight, 6f), name: "Ceiling Lamp");
+            Light unity = lamp.gameObject.AddComponent<Light>();
+            int seenLamps = 0;
+            int lost = 0;
+            viewer.LightSeen += _ => seenLamps++;
+            viewer.LightLost += _ => lost++;
+            _room.Register();
+            _world.Tick();
+            Assert.That(seenLamps, Is.EqualTo(1));
+            Assert.That(lost, Is.EqualTo(0));
+
+            lamp.IsOn = false; // the game switched it off; the culler may still render it
+            _world.Tick();
+
+            Assert.That(unity.enabled, Is.True);
+            Assert.That(lost, Is.EqualTo(1));
+            Assert.That(viewer.SeenLights.Count, Is.EqualTo(0));
+            Assert.That(_world.ExplainLight(viewer, lamp).Verdict, Is.EqualTo(SeenLightVerdict.Off));
+        }
+
         // ---- stealth zones (design 7.0): grass and bushes ----------------------------------------------------------------------------------
 
         [Test]

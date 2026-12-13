@@ -500,6 +500,118 @@ namespace Fixer33.Perception.Tests
             Assert.That(c.Id, Is.EqualTo(idA), "ids of destroyed assets are reused so the 64 mask bits are not used up");
         }
 
+        // ---- filters by reference (id reuse, ids above 64) -----------------------------------------------------------------------------
+
+        private Faction FactionAbove64()
+        {
+            Faction faction;
+            int guard = 0;
+            do
+            {
+                faction = Own(ScriptableObject.CreateInstance<Faction>());
+            }
+            while (faction.Id <= 64 && ++guard < 200);
+
+            Assert.That(faction.Id, Is.GreaterThan(64));
+            return faction;
+        }
+
+        [Test]
+        public void IgnoredFaction_DestroyedFactionsReusedId_DoesNotSilenceTheNewFaction()
+        {
+            var doomed = ScriptableObject.CreateInstance<Faction>();
+            int doomedId = doomed.Id;
+            NoiseListener listener = ListenerAt(10f);
+            listener.IgnoreFaction(doomed);
+            Assert.That(listener.Ignores(doomed, null), Is.True);
+
+            Object.DestroyImmediate(doomed);
+            Faction newcomer = Own(ScriptableObject.CreateInstance<Faction>());
+            Assert.That(newcomer.Id, Is.EqualTo(doomedId), "the destroyed faction's slot is reused");
+
+            Assert.That(listener.Ignores(newcomer, null), Is.False);
+            Assert.That(AddEmitter(Vector3.zero, Pulse(70f, 5f), newcomer).Emit(), Is.Not.Null);
+            Assert.That(Hears(listener, out HeardNoise heard), "the newcomer is heard");
+            Assert.That(heard.Faction, Is.SameAs(newcomer));
+        }
+
+        [Test]
+        public void IgnoredFaction_IdsAbove64_AreStillIgnoredExactly_InDirectAndBatchedSampling()
+        {
+            Faction high = FactionAbove64();
+            Faction otherHigh = FactionAbove64();
+
+            NoiseListener ignoring = ListenerAt(10f);
+            NoiseListener other = ListenerAt(12f);
+            ignoring.IgnoreFaction(high);
+            Assert.That(ignoring.Ignores(high, null), Is.True);
+            Assert.That(ignoring.Ignores(otherHigh, null), Is.False);
+            Assert.That(ignoring.CanHear(high, null), Is.False);
+
+            NoiseProfile pulse = Pulse(70f, 5f);
+            AddEmitter(Vector3.zero, pulse, high).Emit();
+            AddEmitter(Vector3.zero, pulse, otherHigh).Emit();
+            Assert.That(Hears(other), Is.True);
+            Assert.That(Hears(ignoring, out HeardNoise heard), "the other high faction is heard");
+            Assert.That(ignoring.Heard.Count, Is.EqualTo(1), "the ignored high faction is dropped where the results are built");
+            Assert.That(heard.Faction, Is.SameAs(otherHigh));
+            Assert.That(other.Heard.Count, Is.EqualTo(2));
+
+            World.BatchedSampling = BatchedSamplingMode.On;
+            World.BatchedSamplingMinListeners = 1;
+            World.Tick();
+            World.CollectBatchedSamples();
+            ignoring.Refresh();
+            Assert.That(ignoring.Heard.Count, Is.EqualTo(1));
+            Assert.That(ignoring.Heard[0].Faction, Is.SameAs(otherHigh));
+        }
+
+        [Test]
+        public void Explain_IgnoredFaction_FollowsTheExactFilter()
+        {
+            Faction high = FactionAbove64();
+            NoiseListener ignoring = ListenerAt(10f);
+            NoiseListener other = ListenerAt(12f);
+            ignoring.IgnoreFaction(high);
+            NoiseEvent noise = AddEmitter(Vector3.zero, Pulse(70f, 5f), high).Emit();
+            Assert.That(noise, Is.Not.Null);
+
+            Assert.That(World.Explain(ignoring, noise).Verdict, Is.EqualTo(HearingVerdict.IgnoredFaction));
+            Assert.That(World.Explain(other, noise).Verdict, Is.Not.EqualTo(HearingVerdict.IgnoredFaction));
+        }
+
+        [Test]
+        public void AlwaysHearCategory_IdAbove64_IsStillHeardFromAnIgnoredFaction()
+        {
+            NoiseCategory high;
+            int guard = 0;
+            do
+            {
+                high = Own(ScriptableObject.CreateInstance<NoiseCategory>());
+            }
+            while (high.Id <= 64 && ++guard < 200);
+
+            Assert.That(high.Id, Is.GreaterThan(64));
+            Faction guards = Own(ScriptableObject.CreateInstance<Faction>());
+            NoiseProfile shout = Pulse(70f, 5f);
+            shout.Category = high;
+            NoiseProfile steps = Pulse(70f, 5f);
+            NoiseListener listener = ListenerAt(10f);
+            NoiseListener other = ListenerAt(12f); // keeps fills sized for the ignored noise too
+            listener.IgnoreFaction(guards);
+            listener.AlwaysHear(high);
+            Assert.That(listener.Ignores(guards, high), Is.False);
+            Assert.That(listener.Ignores(guards, null), Is.True);
+
+            Assert.That(AddEmitter(Vector3.zero, shout, guards).Emit(), Is.Not.Null);
+            Assert.That(Hears(listener), "the job's cut lets it through, the exact check keeps it");
+
+            World.ClearEvents();
+            AddEmitter(Vector3.zero, steps, guards).Emit();
+            Assert.That(Hears(listener), Is.False, "the ignored faction's other noises are skipped");
+            Assert.That(Hears(other), Is.True);
+        }
+
         // ---- habituation ----------------------------------------------------------------------------------------------------------
 
         [Test]

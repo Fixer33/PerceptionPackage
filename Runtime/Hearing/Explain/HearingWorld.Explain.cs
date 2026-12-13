@@ -233,7 +233,7 @@ namespace Fixer33.Perception.Hearing
                 return x;
             }
 
-            if (listener.Ignores(noise.FactionId, noise.CategoryId))
+            if (listener.Ignores(noise.Faction, noise.Category))
             {
                 x.Verdict = HearingVerdict.IgnoredFaction;
                 return x;
@@ -340,7 +340,7 @@ namespace Fixer33.Perception.Hearing
             for (int i = 0; i < _events.Count; i++)
             {
                 NoiseEvent other = _events[i];
-                if (!other.IsContinuous || listener.Ignores(other.FactionId, other.CategoryId))
+                if (!other.IsContinuous || listener.Ignores(other.Faction, other.Category))
                     continue;
                 if (TryLevelAtEar(other, i, ctx, out float level) && level > loudest)
                 {

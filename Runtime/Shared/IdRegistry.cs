@@ -42,6 +42,12 @@ namespace Fixer33.Perception
         /// <summary>The mask bit of an id; 0 for "none" (id 0) and for ids above <see cref="Limit"/> (never filtered).</summary>
         public static ulong Bit(int id) => id >= 1 && id <= Limit ? 1UL << (id - 1) : 0UL;
 
+        /// <summary>
+        /// Like <see cref="Bit"/>, but an id above <see cref="Limit"/> matches every mask (all bits set): for the "always" side of a cut, where a
+        /// missing bit would drop something the exact check keeps. The job only culls; the main thread decides.
+        /// </summary>
+        public static ulong Wide(int id) => id > Limit ? ulong.MaxValue : Bit(id);
+
         public static void WarnIfOver(int id, Object asset)
         {
             if (id <= Limit || _warned)

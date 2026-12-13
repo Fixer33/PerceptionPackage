@@ -147,6 +147,31 @@ namespace Fixer33.Perception.Editor
         }
 
         /// <summary>
+        /// A flashlight held by a humanoid dummy (design 8, seeing light): the <see cref="AddHumanoid"/> standing at <paramref name="floorPosition"/> (room space)
+        /// turned <paramref name="yaw"/> degrees about Y (0 = looking +Z, away from the viewer at the origin; 180 = looking at it), with a spot
+        /// <see cref="PerceptionLight"/> child in its hand (0.25 m to the side, 1.1 m up, 0.3 m ahead, pointing where the dummy looks) whose
+        /// <see cref="PerceptionLight.Instigator"/> is the dummy. The light is a child of the dummy, so its capsule never hides the lamp (the
+        /// <see cref="PerceptionLight.Carrier"/>). Returns the light; the dummy is <c>light.Carrier</c>.
+        /// </summary>
+        public PerceptionLight AddFlashlight(Vector3 floorPosition, float yaw, float range = 15f, float spotAngle = 40f, float intensity = 1f,
+            string name = "Flashlight")
+        {
+            VisionTarget holder = AddHumanoid(floorPosition, name + " Holder");
+            holder.transform.localRotation = Quaternion.Euler(0f, yaw, 0f);
+            var go = new GameObject(name);
+            go.transform.SetParent(holder.transform, false);
+            go.transform.localPosition = new Vector3(0.25f, 1.1f, 0.3f);
+            var light = go.AddComponent<PerceptionLight>();
+            light.Type = PerceptionLightType.Spot;
+            light.Range = range;
+            light.SpotAngle = spotAngle;
+            light.Intensity = intensity;
+            light.Instigator = holder;
+            Lights.Add(light);
+            return light;
+        }
+
+        /// <summary>
         /// A box <see cref="StealthZone"/> (tall grass) centred at <paramref name="center"/> (room space), <paramref name="size"/> big, turned by
         /// <paramref name="euler"/>; hides every faction by default, <see cref="StealthZone.MinDistance"/> as given.
         /// </summary>

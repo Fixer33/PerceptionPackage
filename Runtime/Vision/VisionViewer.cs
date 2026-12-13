@@ -36,8 +36,6 @@ namespace Fixer33.Perception.Vision
         private bool _debugCounted;
         private VisionTarget _self;
         private bool _selfResolved;
-        private ulong _ignoredMask;
-        private bool _masksDirty = true;
         private bool _phaseSet;
         private bool _registered;
         private float _nextScan;
@@ -283,49 +281,53 @@ namespace Fixer33.Perception.Vision
             if (faction == null || _ignoredFactions.Contains(faction))
                 return;
             _ignoredFactions.Add(faction);
-            _masksDirty = true;
         }
 
         public void StopIgnoringFaction(Faction faction)
         {
-            if (_ignoredFactions.Remove(faction))
-                _masksDirty = true;
+            _ignoredFactions.Remove(faction);
         }
 
-        /// <summary>True when targets of this faction are skipped.</summary>
+        /// <summary>
+        /// True when targets of this faction are skipped. Compared by reference, like <see cref="IgnoresObject"/>: no 64-faction limit and no stale
+        /// bit when a destroyed faction's id is reused. A destroyed faction is never ignored. The scan job's mask is only a cheap first cut.
+        /// </summary>
         public bool Ignores(Faction faction)
         {
-            EnsureMasks();
-            return faction != null && (IdMask.Bit(faction.Id) & _ignoredMask) != 0;
+            if (faction == null)
+                return false;
+            for (int i = 0; i < _ignoredFactions.Count; i++)
+            {
+                Faction listed = _ignoredFactions[i];
+                if (listed != null && ReferenceEquals(listed, faction))
+                    return true;
+            }
+
+            return false;
         }
 
-        /// <summary>Bit mask of the ignored faction ids (what the scan job tests target factions against).</summary>
+        /// <summary>
+        /// The mask the scan job culls target factions with, made again for every scan from the live listed factions (a destroyed one has no bit, so
+        /// a reused id never ignores an unrelated faction). It can only let too much through (a faction id above 64 has no bit): the results drop
+        /// the targets <see cref="Ignores"/> says are ignored.
+        /// </summary>
         internal ulong IgnoredMask
         {
             get
             {
-                EnsureMasks();
-                return _ignoredMask;
+                ulong mask = 0UL;
+                for (int i = 0; i < _ignoredFactions.Count; i++)
+                {
+                    Faction faction = _ignoredFactions[i];
+                    if (faction == null)
+                        continue;
+                    int id = faction.Id;
+                    IdMask.WarnIfOver(id, faction);
+                    mask |= IdMask.Bit(id);
+                }
+
+                return mask;
             }
-        }
-
-        private void EnsureMasks()
-        {
-            if (!_masksDirty)
-                return;
-
-            _masksDirty = false;
-            _ignoredMask = 0;
-            for (int i = 0; i < _ignoredFactions.Count; i++)
-            {
-                Faction faction = _ignoredFactions[i];
-                if (faction == null)
-                    continue;
-                int id = faction.Id;
-                IdMask.WarnIfOver(id, faction);
-                _ignoredMask |= IdMask.Bit(id);
-            }
-
         }
 
         /// <summary>
@@ -441,7 +443,6 @@ namespace Fixer33.Perception.Vision
 
         private void OnValidate()
         {
-            _masksDirty = true;
             _phaseSet = false;
             SyncDebugCount();
         }
@@ -463,6 +464,7 @@ namespace Fixer33.Perception.Vision
             SyncDebugCount();
             ClearLos();
             ClearVisible();
+            ClearSight();
             Enabled.Remove(this);
         }
 

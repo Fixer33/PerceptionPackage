@@ -62,6 +62,13 @@ namespace Fixer33.Perception.Tests
             return category;
         }
 
+        private Faction NewFaction()
+        {
+            var faction = ScriptableObject.CreateInstance<Faction>();
+            _owned.Add(faction);
+            return faction;
+        }
+
         /// <summary>Registers everything and runs one tick (the clock moves a little first).</summary>
         private void Tick()
         {
@@ -354,6 +361,59 @@ namespace Fixer33.Perception.Tests
             Tick();
             Assert.That(viewer.IgnoresObject(item), Is.False);
             Assert.That(counts.Noticed, Is.EqualTo(1));
+        }
+
+        [Test]
+        public void IgnoredFaction_DestroyedFactionsReusedId_DoesNotHideTheNewFaction()
+        {
+            var doomed = ScriptableObject.CreateInstance<Faction>();
+            int doomedId = doomed.Id;
+            VisionViewer viewer = Viewer();
+            viewer.IgnoreFaction(doomed);
+            Assert.That(viewer.Ignores(doomed), Is.True);
+            Tick();
+
+            Object.DestroyImmediate(doomed);
+            Faction newcomer = NewFaction();
+            Assert.That(newcomer.Id, Is.EqualTo(doomedId), "the destroyed faction's slot is reused");
+            VisionTarget human = _room.AddHumanoid(InView);
+            human.Faction = newcomer;
+            Counts counts = Watch(viewer);
+
+            Tick();
+
+            Assert.That(viewer.Ignores(newcomer), Is.False);
+            Assert.That(viewer.TryGetVisible(human, out _), Is.True);
+            Assert.That(counts.Seen, Is.EqualTo(1));
+            Assert.That(_world.Explain(viewer, human).Verdict, Is.Not.EqualTo(VisionVerdict.IgnoredFaction));
+        }
+
+        [Test]
+        public void IgnoredFaction_IdsAbove64_AreStillIgnoredExactly()
+        {
+            Faction high = null;
+            for (int i = 0; i < 200 && (high == null || high.Id <= 64); i++)
+                high = NewFaction();
+            Assert.That(high.Id, Is.GreaterThan(64));
+            Faction otherHigh = NewFaction();
+            Assert.That(otherHigh.Id, Is.GreaterThan(64));
+
+            VisionViewer viewer = Viewer();
+            viewer.IgnoreFaction(high);
+            VisionTarget ignored = _room.AddHumanoid(new Vector3(-1f, 0f, 4f), "Ignored");
+            ignored.Faction = high;
+            VisionTarget other = _room.AddHumanoid(new Vector3(1f, 0f, 4f), "Other");
+            other.Faction = otherHigh;
+            Counts counts = Watch(viewer);
+
+            Tick();
+
+            Assert.That(viewer.Ignores(high), Is.True);
+            Assert.That(viewer.Ignores(otherHigh), Is.False);
+            Assert.That(viewer.TryGetVisible(ignored, out _), Is.False, "a faction above 64 has no mask bit: the results drop it by reference");
+            Assert.That(viewer.TryGetVisible(other, out _), Is.True);
+            Assert.That(counts.Seen, Is.EqualTo(1));
+            Assert.That(_world.Explain(viewer, ignored).Verdict, Is.EqualTo(VisionVerdict.IgnoredFaction));
         }
 
         [Test]

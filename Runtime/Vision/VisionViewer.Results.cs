@@ -195,9 +195,9 @@ namespace Fixer33.Perception.Vision
                     bool visible = false;
                     bool character = false;
                     bool waiting = false;
-                    // An object this viewer does not notice is not in the results, whatever the scan job let through: its mask is a cheap first
-                    // cut (category ids above 64 pass it) and the filters may have changed since the scan.
-                    if (record.CommittedId > 0 && record.Target != null && !IgnoresObject(record.Target))
+                    // A target of an ignored faction or an object this viewer does not notice is not in the results, whatever the scan job let
+                    // through: its masks are a cheap first cut (ids above 64 pass them) and the filters may have changed since the scan.
+                    if (record.CommittedId > 0 && record.Target != null && !Ignores(record.Target.Faction) && !IgnoresObject(record.Target))
                     {
                         // Light on the target is the world's, shared by all viewers; a target never measured yet is held back (waiting) until it is.
                         ClarityLight light = world.ResolveLight(this, record.Target, record.VisibleMask, _profile, out waiting);

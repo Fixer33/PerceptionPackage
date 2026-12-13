@@ -184,7 +184,7 @@ namespace Fixer33.Perception.Hearing
                 NoiseEvent noise = _events[i];
                 if (noise.IsContinuous || !noise.Fieldless || !noise.LookupOk || now > noise.EndTime)
                     continue;
-                if (!listener.CanHear(noise.FactionId, noise.CategoryId))
+                if (!listener.CanHear(noise.Faction, noise.Category))
                     continue;
 
                 float needed = noise.SourceDb - listener.EffectiveThresholdDb;

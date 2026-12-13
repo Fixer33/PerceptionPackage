@@ -455,11 +455,20 @@ namespace Fixer33.Perception.Tests
             Frames(200);
             int native = World.NativeAllocations;
             Assert.That(World.BatchedListenerSamples, Is.GreaterThan(100));
-            allocated = 0;
-            Frames(200);
+            // The counter is process-wide: a few KB of the editor's other threads can land in a window. A per-frame allocation (40 B at least)
+            // lands in every window (20 x 40 B = 800 B), so the quietest of ten short windows is what counts, and it must stay under 256 B.
+            long quietest = long.MaxValue;
+            var windows = new System.Text.StringBuilder();
+            for (int window = 0; window < 10; window++)
+            {
+                allocated = 0;
+                Frames(20);
+                windows.Append(allocated).Append(' ');
+                quietest = System.Math.Min(quietest, allocated);
+            }
+
             Assert.That(World.NativeAllocations, Is.EqualTo(native), "the batch path allocates no native memory after warm-up");
-            // The counter is process-wide: a few hundred bytes of the editor's other threads can land in the window. A per-frame allocation is 200 x 40 B at least.
-            Assert.That(allocated, Is.LessThan(1024), "no managed allocation per frame in steady state (bytes over 200 frames)");
+            Assert.That(quietest, Is.LessThan(256), $"no managed allocation per frame in steady state (bytes per window of 20 frames: {windows})");
             int heard = 0;
             for (int i = 0; i < listeners.Count; i++)
                 heard += listeners[i].Heard.Count;

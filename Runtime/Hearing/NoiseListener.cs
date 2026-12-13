@@ -77,9 +77,6 @@ namespace Fixer33.Perception.Hearing
         private HashSet<int> _scratchIds = new();
         private readonly List<int> _endedIds = new();
         private int _prunedVersion = -1;
-        private ulong _ignoredMask;
-        private ulong _alwaysMask;
-        private bool _masksDirty = true;
         private bool _phaseSet;
         private bool _registered;
         private float _nextSample;
@@ -227,7 +224,6 @@ namespace Fixer33.Perception.Hearing
             if (faction == null || _ignoredFactions.Contains(faction))
                 return;
             _ignoredFactions.Add(faction);
-            _masksDirty = true;
             ListenersVersion++;
         }
 
@@ -235,7 +231,6 @@ namespace Fixer33.Perception.Hearing
         {
             if (_ignoredFactions.Remove(faction))
             {
-                _masksDirty = true;
                 ListenersVersion++;
             }
         }
@@ -246,7 +241,6 @@ namespace Fixer33.Perception.Hearing
             if (category == null || _alwaysHearCategories.Contains(category))
                 return;
             _alwaysHearCategories.Add(category);
-            _masksDirty = true;
             ListenersVersion++;
         }
 
@@ -254,54 +248,78 @@ namespace Fixer33.Perception.Hearing
         {
             if (_alwaysHearCategories.Remove(category))
             {
-                _masksDirty = true;
                 ListenersVersion++;
             }
         }
 
-        /// <summary>True when events of this faction and category are skipped (faction ignored, category not in the always-heard list).</summary>
-        internal bool Ignores(int factionId, int categoryId)
+        /// <summary>
+        /// True when events of this faction and category are skipped (faction ignored, category not in the always-heard list). Compared by reference,
+        /// like <see cref="StealthZone.Affects"/>: no 64-id limit and no stale bit when a destroyed asset's id is reused. A destroyed faction or
+        /// category never matches. The masks the sampler job culls with are only a cheap first cut; this is the exact answer.
+        /// </summary>
+        internal bool Ignores(Faction faction, NoiseCategory category)
         {
-            EnsureMasks();
-            ulong faction = IdMask.Bit(factionId);
-            if ((faction & _ignoredMask) == 0)
+            if (faction == null || !ListsFaction(faction))
                 return false;
-            return (IdMask.Bit(categoryId) & _alwaysMask) == 0;
+            if (category == null)
+                return true;
+            for (int i = 0; i < _alwaysHearCategories.Count; i++)
+            {
+                NoiseCategory listed = _alwaysHearCategories[i];
+                if (listed != null && ReferenceEquals(listed, category))
+                    return false;
+            }
+
+            return true;
+        }
+
+        private bool ListsFaction(Faction faction)
+        {
+            for (int i = 0; i < _ignoredFactions.Count; i++)
+            {
+                Faction listed = _ignoredFactions[i];
+                if (listed != null && ReferenceEquals(listed, faction))
+                    return true;
+            }
+
+            return false;
         }
 
         /// <summary>False for a deaf listener and for one that ignores this faction and category: it does not make a fill bigger.</summary>
-        internal bool CanHear(int factionId, int categoryId) => _state != SenseState.Deaf && !Ignores(factionId, categoryId);
+        internal bool CanHear(Faction faction, NoiseCategory category) => _state != SenseState.Deaf && !Ignores(faction, category);
 
-        private void EnsureMasks()
+        /// <summary>
+        /// Made again for every sample from the live listed assets (a destroyed one has no bit, so a reused id never filters an unrelated faction).
+        /// It can only let too much through: a faction id above 64 has no bit (not culled), a listed category id above 64 matches every event
+        /// category; <see cref="Ignores"/> decides.
+        /// </summary>
+        private void BuildMasks(out ulong ignored, out ulong always)
         {
-            if (!_masksDirty)
-                return;
-
-            _masksDirty = false;
-            _ignoredMask = 0;
-            foreach (Faction faction in _ignoredFactions)
+            ignored = 0;
+            for (int i = 0; i < _ignoredFactions.Count; i++)
             {
+                Faction faction = _ignoredFactions[i];
                 if (faction == null)
                     continue;
                 int id = faction.Id;
                 IdMask.WarnIfOver(id, faction);
-                _ignoredMask |= IdMask.Bit(id);
+                ignored |= IdMask.Bit(id);
             }
 
-            _alwaysMask = 0;
-            foreach (NoiseCategory category in _alwaysHearCategories)
+            always = 0;
+            for (int i = 0; i < _alwaysHearCategories.Count; i++)
             {
+                NoiseCategory category = _alwaysHearCategories[i];
                 if (category == null)
                     continue;
                 int id = category.Id;
                 IdMask.WarnIfOver(id, category);
-                _alwaysMask |= IdMask.Bit(id);
+                always |= IdMask.Wide(id);
             }
         }
 
         private void OnValidate()
         {
-            _masksDirty = true;
             ListenersVersion++;
         }
 
@@ -425,14 +443,14 @@ namespace Fixer33.Perception.Hearing
         /// <summary>What the world needs to sample this listener now.</summary>
         internal ListenerQuery MakeQuery()
         {
-            EnsureMasks();
+            BuildMasks(out ulong ignoredMask, out ulong alwaysMask);
             return new ListenerQuery
             {
                 Ear = EarPosition,
                 ThresholdDb = EffectiveThresholdDb,
                 MaskingMarginDb = _maskingMarginDb,
-                IgnoredFactions = _ignoredMask,
-                AlwaysHearCategories = _alwaysMask,
+                IgnoredFactions = ignoredMask,
+                AlwaysHearCategories = alwaysMask,
                 FirstHeard = _firstHeard,
                 Listener = this,
                 PositionErrorAtThreshold = _positionErrorAtThreshold,

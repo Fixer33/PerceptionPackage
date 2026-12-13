@@ -404,8 +404,6 @@ namespace Fixer33.Perception.Hearing
 
         private NoiseEvent EmitCore(Vector3 position, in NoiseSpec spec, Object emitter, Object instigator)
         {
-            int factionId = spec.Faction != null ? spec.Faction.Id : 0;
-            int categoryId = spec.Category != null ? spec.Category.Id : 0;
             float sizingDb = spec.SizingDb;
             float maxRadius = spec.MaxRadius;
 
@@ -440,7 +438,7 @@ namespace Fixer33.Perception.Hearing
                 for (int i = 0; i < listeners.Count; i++)
                 {
                     NoiseListener listener = listeners[i];
-                    if (!listener.CanHear(factionId, categoryId))
+                    if (!listener.CanHear(spec.Faction, spec.Category))
                         continue;
 
                     float effective = listener.EffectiveThresholdDb;
@@ -858,7 +856,7 @@ namespace Fixer33.Perception.Hearing
             for (int i = 0; i < listeners.Count; i++)
             {
                 NoiseListener listener = listeners[i];
-                if (listener.CanHear(noise.FactionId, noise.CategoryId))
+                if (listener.CanHear(noise.Faction, noise.Category))
                     threshold = Mathf.Min(threshold, listener.EffectiveThresholdDb);
             }
 
@@ -944,6 +942,8 @@ namespace Fixer33.Perception.Hearing
             {
                 NoiseSampler.Hit hit = _hits[h];
                 NoiseEvent noise = _events[_eventViews[hit.View].ListIndex];
+                if (listener.Listener != null && listener.Listener.Ignores(noise.Faction, noise.Category))
+                    continue; // the job's masks are a first cut: the exact reference check decides
 
                 (Vector3 position, bool plain) perceived;
                 float error = 0f;
@@ -1192,8 +1192,9 @@ namespace Fixer33.Perception.Hearing
                 InvSpeed = noise.PropagationSpeed > 0f ? 1f / noise.PropagationSpeed : 0f,
                 Table = noise.EnvelopeTable,
                 Continuous = noise.IsContinuous ? 1 : 0,
-                FactionBit = IdMask.Bit(noise.FactionId),
-                CategoryBit = IdMask.Bit(noise.CategoryId),
+                // From the live assets (a destroyed one has no bit, so a reused id never matches a listener's mask); the cut can only let too much through.
+                FactionBit = noise.Faction != null ? IdMask.Bit(noise.Faction.Id) : 0UL,
+                CategoryBit = noise.Category != null ? IdMask.Wide(noise.Category.Id) : 0UL,
             };
         }
 

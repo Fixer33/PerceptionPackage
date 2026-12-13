@@ -304,6 +304,9 @@ namespace Fixer33.Perception.Hearing
                 {
                     NoiseSampler.Hit hit = mine[h];
                     NoiseEvent noise = _batchEvents[hit.View];
+                    if (listener.Ignores(noise.Faction, noise.Category))
+                        continue; // the job's masks are a first cut: the exact reference check decides
+
                     var perceived = (position: (Vector3)hit.Perceived, plain: hit.Plain != 0);
                     if (hit.Walked != 0)
                         cache.Set(noise.Id, hit.WalkKey, earCell, perceived, hit.PositionError);

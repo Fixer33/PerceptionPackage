@@ -1076,13 +1076,15 @@ namespace Fixer33.Perception.Tests
             int jobs = World.VoxelJobRegions;
             int stamps = World.StampsScheduled;
             int arrays = World.StampArrayAllocations;
-            // The counter is process-wide (the editor's other threads land in it): a per-move allocation shows in every window, noise in some.
+            // The counter is process-wide (the editor's other threads land in it, a few KB at a time): a per-move allocation (24 B at least,
+            // 30 x 24 B = 720 B) shows in every window, noise in some, so the quietest of ten short windows counts and must stay under 256 B.
             using ProfilerRecorder gc = ProfilerRecorder.StartNew(ProfilerCategory.Memory, "GC Allocated In Frame");
             long allocated = long.MaxValue;
-            for (int window = 0; window < 3; window++)
+            var windows = new System.Text.StringBuilder();
+            for (int window = 0; window < 10; window++)
             {
                 long windowBytes = 0;
-                for (int i = 0; i < 100; i++)
+                for (int i = 0; i < 30; i++)
                 {
                     hinge.localRotation = Quaternion.Euler(0f, i % 2 == 0 ? 90f : 0f, 0f);
                     long before = gc.CurrentValue;
@@ -1090,6 +1092,7 @@ namespace Fixer33.Perception.Tests
                     windowBytes += gc.CurrentValue - before;
                 }
 
+                windows.Append(windowBytes).Append(' ');
                 allocated = System.Math.Min(allocated, windowBytes);
             }
 
@@ -1098,7 +1101,7 @@ namespace Fixer33.Perception.Tests
             Assert.That(World.MainThreadRasterizedRegions, Is.EqualTo(rasterized), "no region was rasterized on the main thread");
             Assert.That(World.StampArrayAllocations, Is.EqualTo(arrays), "the voxel inputs are pooled with the rest of the stamp arrays");
             Assert.That(World.LastObstacleTiming.VoxelJob);
-            Assert.That(allocated, Is.LessThan(1024), "no managed allocation per move in steady state (least bytes of three windows of 100 moves)");
+            Assert.That(allocated, Is.LessThan(256), $"no managed allocation per move in steady state (bytes per window of 30 moves: {windows})");
         }
 
         [Test]

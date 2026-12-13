@@ -55,7 +55,7 @@ namespace Fixer33.Perception.Editor
             string[] names =
             {
                 "In front 3 m", "Half behind a crate", "Only the head over a crate", "In the periphery",
-                "Behind glass", "Behind a wall", "Out of range", "Behind the viewer", "Dark room with a lamp", "Tall grass", "Objects",
+                "Behind glass", "Behind a wall", "Out of range", "Behind the viewer", "Dark room with a lamp", "Tall grass", "Objects", "Flashlights",
             };
             for (int i = 0; i < names.Length; i++)
             {
@@ -69,6 +69,7 @@ namespace Fixer33.Perception.Editor
             Selection.activeGameObject = worldGo;
             Debug.Log("[Perception] Vision test scene: one viewer per cell (debug lines on). Open Tools > Perception > Vision Debugger, press Play, " +
                       "select a viewer; cell 9 is a dark room with a lamp (toggle Light rays in the debugger, switch the lamp's Is On while playing), cell 10 is tall grass (stealth zones), the last one has objects (a body behind a crate edge, an open door, an item: noticed once per viewer, see Vision Debugger). " +
+                      "cell 12 has two flashlights held by dummies in the dark, one pointing at the viewer (lit by its beam, the lamp seen) and one pointing away (the lamp seen dimly): the Vision Debugger lists the lights and why. " +
                       "Move a target or crate in the Scene view while playing.");
         }
 
@@ -125,6 +126,12 @@ namespace Fixer33.Perception.Editor
                     room.AddBody(new Vector3(0.4f, 0f, 4f), 90f, "Body", categories[0]);
                     room.AddDoor(new Vector3(-4f, 0f, 5f), 90f, "Open Door", categories[1]);
                     room.AddItem(new Vector3(3f, 0f, 3f), "Misplaced Item", categories[2]);
+                    break;
+                case 11:
+                    // Seeing light: the world is dark. The left dummy points its flashlight at the viewer (the lamp is seen and the beam lights the eye: cyan line,
+                    // "Lights" in the Vision Debugger, LitByBeam), the right one points it away (the lamp is seen, dimly, no beam). Switch a light's Is On or turn a dummy while playing.
+                    room.AddFlashlight(new Vector3(-1f, 0f, 7f), 180f, name: "Flashlight At Viewer");
+                    room.AddFlashlight(new Vector3(4f, 0f, 6f), 0f, name: "Flashlight Away");
                     break;
                 default:
                     room.AddHumanoid(new Vector3(0f, 0f, -3f));

@@ -60,7 +60,19 @@ namespace Fixer33.Perception.Vision
         [Tooltip("Copy type, range, spot angle, intensity and colour from a UnityEngine.Light on this object (at Awake and when edited). Never copies its enabled state.")]
         [SerializeField] private bool _copyFromUnityLight;
 
+        [Tooltip("Seen as a lamp (design 8, 'Seeing light as built'): a viewer whose cone holds this light, with a line of sight to it, sees the light itself while it is on, " +
+                 "and a spot light whose beam hits the viewer's eye lights it. Point and spot lights only (the sun is never seen). Off = neither.")]
+        [SerializeField] private bool _visible = true;
+
+        [Tooltip("What the light belongs to (a room, a window, a prop). Optional; passed through to what viewers report (SeenLight.Owner).")]
+        [SerializeField] private Object _owner;
+
+        [Tooltip("Who holds or switched the light (the flashlight carrier). Optional; passed through to what viewers report and to the stimulus Instigator.")]
+        [SerializeField] private Object _instigator;
+
         private bool _registered;
+        private VisionTarget _carrier;
+        private bool _carrierResolved;
 
         /// <summary>Enabled lights (the sampler reads them). Entries may be null briefly after an object is destroyed in edit mode.</summary>
         public static IReadOnlyList<PerceptionLight> All => Enabled;
@@ -115,6 +127,76 @@ namespace Fixer33.Perception.Vision
         /// <summary>Copy the settings from a <c>UnityEngine.Light</c> on this object at Awake and in the editor (<see cref="CopyFromUnityLight"/>).</summary>
         public bool CopyFromLight { get => _copyFromUnityLight; set => _copyFromUnityLight = value; }
 
+        /// <summary>
+        /// Seen as a lamp (default true): while <see cref="IsOn"/>, a viewer whose cone holds the light with a line of sight to it sees the light itself
+        /// (<see cref="VisionViewer.LightSeen"/>), and a spot light whose beam hits the viewer's eye is <see cref="VisionViewer.LitByBeam"/>. Point and spot
+        /// lights only: the sun is never seen. Off = this light is neither of those (it still lights targets).
+        /// </summary>
+        public bool Visible { get => _visible; set => _visible = value; }
+
+        /// <summary>What the light belongs to (optional, identity only): passed through to <see cref="SeenLight.Owner"/>.</summary>
+        public Object Owner
+        {
+            get => _owner;
+            set
+            {
+                _owner = value;
+                _carrierResolved = false;
+            }
+        }
+
+        /// <summary>
+        /// Who holds or switched the light (optional): the flashlight carrier. Passed through to <see cref="SeenLight.Instigator"/> and the
+        /// <see cref="Stimulus.Instigator"/> a viewer's sink gets.
+        /// </summary>
+        public Object Instigator
+        {
+            get => _instigator;
+            set
+            {
+                _instigator = value;
+                _carrierResolved = false;
+            }
+        }
+
+        /// <summary>
+        /// The <see cref="VisionTarget"/> whose body carries this light (a flashlight in a character's hand): found on this object's parents, else the
+        /// <see cref="Instigator"/>'s, else the <see cref="Owner"/>'s; null for a lamp on a ceiling. Its colliders never hide the light from a viewer
+        /// (the lamp is inside the holder), a viewer never sees the light of its own target, and a viewer that ignores its faction ignores the light.
+        /// Found once; <see cref="RefreshCarrier"/> after re-parenting.
+        /// </summary>
+        public VisionTarget Carrier
+        {
+            get
+            {
+                if (!_carrierResolved)
+                {
+                    _carrier = GetComponentInParent<VisionTarget>() ?? TargetOf(_instigator) ?? TargetOf(_owner);
+                    _carrierResolved = true;
+                }
+
+                return _carrier;
+            }
+        }
+
+        /// <summary>Finds <see cref="Carrier"/> again (the light was re-parented, a carrier was added or removed).</summary>
+        public void RefreshCarrier() => _carrierResolved = false;
+
+        private static VisionTarget TargetOf(Object source)
+        {
+            switch (source)
+            {
+                case VisionTarget target:
+                    return target;
+                case Component component:
+                    return component != null ? component.GetComponentInParent<VisionTarget>() : null;
+                case GameObject gameObject:
+                    return gameObject != null ? gameObject.GetComponentInParent<VisionTarget>() : null;
+                default:
+                    return null;
+            }
+        }
+
         /// <summary>Where the light is.</summary>
         public Vector3 Position => transform.position;
 
@@ -145,23 +227,33 @@ namespace Fixer33.Perception.Vision
             float falloff = 1f - x * x;
             falloff *= falloff;
 
-            float cone = 1f;
-            if (_type == PerceptionLightType.Spot && distance > 1e-4f)
-            {
-                float cos = Vector3.Dot(transform.forward, offset / distance);
-                float outer = _spotAngle * 0.5f * Mathf.Deg2Rad;
-                float inner = outer * (1f - _spotSoftness);
-                float cosOuter = Mathf.Cos(outer);
-                float cosInner = Mathf.Cos(inner);
-                if (cos <= cosOuter)
-                    cone = 0f;
-                else if (cosInner - cosOuter < 1e-5f || cos >= cosInner)
-                    cone = 1f;
-                else
-                    cone = Smooth((cos - cosOuter) / (cosInner - cosOuter));
-            }
+            return level * falloff * ConeFactorAt(point);
+        }
 
-            return level * falloff * cone;
+        /// <summary>
+        /// 1 for point and directional lights; for a spot the smooth cone at <paramref name="point"/>: 1 inside the inner angle, 0 outside
+        /// <see cref="SpotAngle"/> (range is not looked at). A point at the light itself counts as inside.
+        /// </summary>
+        public float ConeFactorAt(Vector3 point)
+        {
+            if (_type != PerceptionLightType.Spot)
+                return 1f;
+
+            Vector3 offset = point - transform.position;
+            float distance = offset.magnitude;
+            if (distance <= 1e-4f)
+                return 1f;
+
+            float cos = Vector3.Dot(transform.forward, offset / distance);
+            float outer = _spotAngle * 0.5f * Mathf.Deg2Rad;
+            float inner = outer * (1f - _spotSoftness);
+            float cosOuter = Mathf.Cos(outer);
+            float cosInner = Mathf.Cos(inner);
+            if (cos <= cosOuter)
+                return 0f;
+            if (cosInner - cosOuter < 1e-5f || cos >= cosInner)
+                return 1f;
+            return Smooth((cos - cosOuter) / (cosInner - cosOuter));
         }
 
         private static float Smooth(float t)
@@ -213,6 +305,7 @@ namespace Fixer33.Perception.Vision
         {
             if (_copyFromUnityLight)
                 CopyFromUnityLight();
+            _carrierResolved = false;
             StateVersion++;
         }
 

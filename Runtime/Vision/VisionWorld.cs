@@ -226,10 +226,13 @@ namespace Fixer33.Perception.Vision
             CollectDueViewers(now);
             PruneStaleHops();
             PruneStaleLight();
+            PruneStaleSight();
+            PrepareSight(); // lamps and flashlights in the due viewers' cones: their rays are queued before the budget is shared out
             int due = _batchViewers.Count;
             int hopRays = math.min(_pendingHops.Count, _maxRaysPerFrame);
             int lightRays = LightRaysForTick(hopRays); // shadow rays of the light step go after the follow-ups of see-through blockers
-            int followRays = hopRays + lightRays;
+            int sightRays = SightRaysForTick(hopRays + lightRays); // then the rays to the lamps themselves (seeing light)
+            int followRays = hopRays + lightRays + sightRays;
             if (due == 0 && followRays == 0)
             {
                 _resultsReady = true; // an empty batch: nothing was due
@@ -324,6 +327,7 @@ namespace Fixer33.Perception.Vision
             RaycastCommand template = new RaycastCommand(Vector3.zero, Vector3.forward, new QueryParameters(~0, false, QueryTriggerInteraction.Ignore, false), 1f);
             FillHopCommands(hopRays, in template);
             FillLightCommands(hopRays, lightRays, in template);
+            FillSightCommands(hopRays + lightRays, sightRays, in template);
             _batchHopRays = followRays;
 
             var scanJob = new VisionScanJob
@@ -484,6 +488,7 @@ namespace Fixer33.Perception.Vision
             _batchHopRays = 0;
             AbandonAllHops();
             AbandonAllLight();
+            AbandonAllSight();
             _deferredViewers.Clear();
             if (_viewerData.IsCreated)
                 _viewerData.Dispose();
