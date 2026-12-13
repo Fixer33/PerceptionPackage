@@ -11,7 +11,7 @@ namespace Fixer33.Perception.Hearing
     /// Turns the colliders inside a box of geometry voxels into per-voxel sound data: how full each voxel is and the loss (dB) to cross
     /// it. Voxels are aligned to the grid origin, so the bake and the editor view see the same voxels. Box, sphere and capsule colliders
     /// are measured with plain maths (axis-aligned boxes exactly); convex meshes with <see cref="Collider.ClosestPoint"/>; other meshes
-    /// with an overlap query per voxel (a mesh is a surface, so only the voxels its surface passes through count).
+    /// and terrains with an overlap query per voxel (a mesh is a surface, so only the voxels its surface passes through count).
     /// Dynamic perception materials are skipped. Reuse one instance: its buffers grow and stay.
     /// </summary>
     public sealed class GeometryVoxelizer : IDisposable
@@ -132,9 +132,17 @@ namespace Fixer33.Perception.Hearing
             bool blocking = float.IsPositiveInfinity(perVoxel);
 
             bool analytic = VoxelShape.TryFrom(collider, bounds, out VoxelShape shape);
-            if (!analytic && collider is MeshCollider { convex: false })
+            if (!analytic && (collider is MeshCollider { convex: false } || collider is TerrainCollider))
             {
                 RasterizeMesh(collider, origin, voxelSize, perVoxel, materialId, lo, hi, materials);
+                return;
+            }
+
+            if (!analytic && !SupportsClosestPoint(collider))
+            {
+                // ClosestPoint would log an error per sample point (millions in a bake or a runtime obstacle stamp): skip it, warn once.
+                if (_unsupportedWarned.Add(collider.GetInstanceID()))
+                    Debug.LogWarning($"[Perception] {collider.GetType().Name} on '{collider.name}' cannot be voxelized; it is skipped (no sound loss).", collider);
                 return;
             }
 
@@ -229,7 +237,13 @@ namespace Fixer33.Perception.Hearing
             }
         }
 
-        /// <summary>Convex mesh (and any collider that is not a box, sphere or capsule): points inside it, by <see cref="Collider.ClosestPoint"/>.</summary>
+        private readonly HashSet<int> _unsupportedWarned = new();
+
+        /// <summary>Colliders <see cref="Collider.ClosestPoint"/> accepts: box, sphere, capsule and convex mesh.</summary>
+        private static bool SupportsClosestPoint(Collider collider) =>
+            collider is BoxCollider or SphereCollider or CapsuleCollider or MeshCollider { convex: true };
+
+        /// <summary>Convex mesh (and any other collider <see cref="SupportsClosestPoint"/> accepts): points inside it, by <see cref="Collider.ClosestPoint"/>.</summary>
         private static float SampleConvex(Collider collider, Vector3 voxelMin, float voxelSize, int n)
         {
             float step = voxelSize / n;
