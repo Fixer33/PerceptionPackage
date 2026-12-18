@@ -93,11 +93,11 @@ namespace Fixer33.Perception.Editor
             if (e.type == EventType.MouseMove)
                 view.Repaint();
 
-            DrawClip(settings);
-
             HearingGridData grid = ResolveGrid();
             if (grid == null || !grid.IsBaked)
                 return;
+
+            DrawClip(settings);
 
             if (e.type != EventType.Repaint)
                 return;
